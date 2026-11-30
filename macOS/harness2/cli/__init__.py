@@ -71,12 +71,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # Import platform-specific modules
-    from harness2_macos.platform import (
+    from harness2.platform import (
         check_development_environment,
         get_macos_version,
         is_macos,
     )
-    from harness2_macos.platform.model_manager import (
+    from harness2.platform.model_manager import (
         check_llm_available,
         get_status,
         switch_model,
@@ -111,7 +111,7 @@ def _cmd_status() -> int:
     print(f"macOS Version: {'.'.join(str(v) for v in get_macos_version())}")
 
     # Model status
-    from harness2_macos.platform.model_manager import get_status, check_llm_available
+    from harness2.platform.model_manager import get_status, check_llm_available
 
     if check_llm_available():
         status = get_status()
@@ -138,7 +138,7 @@ def _cmd_status() -> int:
 
 def _cmd_switch(model: str) -> int:
     """Handle the 'switch' command."""
-    from harness2_macos.platform.model_manager import switch_model
+    from harness2.platform.model_manager import switch_model
 
     success, message = switch_model(model)
     print(message)
@@ -147,7 +147,7 @@ def _cmd_switch(model: str) -> int:
 
 def _cmd_unload() -> int:
     """Handle the 'unload' command."""
-    from harness2_macos.platform.model_manager import unload_all
+    from harness2.platform.model_manager import unload_all
 
     success = unload_all()
     print("All models unloaded." if success else "Failed to unload models.")

@@ -3,7 +3,7 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "harness2-macos"
+name = "harness2"
 version = "0.1.0"
 description = "Harness² macOS Adaptation: Platform-specific modules for macOS development"
 readme = "README.md"
@@ -19,10 +19,10 @@ classifiers = [
 ]
 
 [project.scripts]
-harness2-macos = "harness2_macos.cli:main"
+harness2 = "harness2.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["harness2_macos*"]
+include = ["harness2*"]
 
 [tool.ruff]
 target-version = "py312"
