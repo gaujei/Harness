@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harness2-macos"
+version = "0.1.0"
+description = "Harness² macOS Adaptation: Platform-specific modules for macOS development"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12,<3.14"
+authors = [
+    { name = "Harness² macOS Adaptation Contributors" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: MacOS :: MacOS X",
+]
+
+[project.scripts]
+harness2-macos = "harness2_macos.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["harness2_macos*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
