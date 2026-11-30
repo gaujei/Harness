@@ -50,3 +50,6 @@ local_config.py
 # Build artifacts
 *.so.*
 *.dylib
+
+# Upstream source code backup (not our own code)
+上游原始碼/
