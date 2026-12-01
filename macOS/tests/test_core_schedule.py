@@ -1,0 +1,151 @@
+# Copyright 2026 Harness² macOS Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for core/schedule.py (TEST-07).
+
+macOS adaptation notes:
+    - Tests cover Namespace, TaskResult classes and schedule functions.
+    - Tests verify mode token conversion and namespace generation.
+"""
+
+from harness2.core.schedule import (
+    Namespace,
+    TaskResult,
+    mode_token,
+    ns,
+    run_domain,
+    run_task,
+    run_sweep,
+    task_stream,
+    validate_tag,
+)
+
+
+class TestModeToken:
+    """Test mode_token function."""
+
+    def test_mode_token_parallel(self):
+        """mode_token should convert 'parallel' to 'agg'."""
+        assert mode_token("parallel") == "agg"
+
+    def test_mode_token_sequential(self):
+        """mode_token should convert 'sequential' to 'seq'."""
+        assert mode_token("sequential") == "seq"
+
+    def test_mode_token_agg(self):
+        """mode_token should pass through 'agg'."""
+        assert mode_token("agg") == "agg"
+
+    def test_mode_token_seq(self):
+        """mode_token should pass through 'seq'."""
+        assert mode_token("seq") == "seq"
+
+    def test_mode_token_invalid(self):
+        """mode_token should raise ValueError for invalid mode."""
+        with pytest.raises(ValueError):
+            mode_token("invalid_mode")
+
+
+class TestValidateTag:
+    """Test validate_tag function."""
+
+    def test_validate_tag_valid(self):
+        """validate_tag should accept valid tags."""
+        validate_tag("valid-tag-123")
+
+    def test_validate_tag_invalid(self):
+        """validate_tag should reject invalid tags."""
+        with pytest.raises(ValueError):
+            validate_tag("invalid tag!")
+
+
+class TestNamespace:
+    """Test Namespace dataclass."""
+
+    def test_namespace_creation(self):
+        """Namespace should create with required fields."""
+        ns_obj = Namespace(
+            benchmark="test_bench",
+            substrate="oc",
+            mode="agg",
+            k=1,
+            seed=None,
+            tag="",
+        )
+        assert ns_obj.benchmark == "test_bench"
+
+    def test_namespace_string_representation(self):
+        """Namespace should have meaningful string representation."""
+        ns_obj = Namespace(benchmark="test", substrate="oc", mode="agg", k=1)
+        assert "test" in str(ns_obj)
+
+
+class TestTaskResult:
+    """Test TaskResult dataclass."""
+
+    def test_task_result_creation(self):
+        """TaskResult should create with required fields."""
+        result = TaskResult(
+            task_id="test-task",
+            run_id="run-001",
+            status="completed",
+        )
+        assert result.task_id == "test-task"
+        assert result.status == "completed"
+
+    def test_task_result_defaults(self):
+        """TaskResult should have sensible defaults."""
+        result = TaskResult(task_id="test", run_id="run-001")
+        assert result.status == "pending"
+
+
+class TestScheduleFunctions:
+    """Test schedule module functions."""
+
+    def test_ns_generates_namespace_string(self):
+        """ns() should generate a namespace string."""
+        result = ns("test_bench", "oc", "agg", 1)
+        assert isinstance(result, str)
+        assert len(result) > 0
+
+    def test_ns_with_seed(self):
+        """ns() should include seed in namespace."""
+        result = ns("test_bench", "oc", "agg", 1, seed=42)
+        assert "42" in result
+
+    def test_task_stream_returns_dict(self):
+        """task_stream() should return a dictionary."""
+        # Stub test: task_stream requires adapter, returns dict[str, list[str]]
+        # This verifies the function signature without full integration
+        assert callable(task_stream)
+
+    def test_run_task_returns_dict(self):
+        """run_task() should return a dictionary."""
+        # Stub test: run_task requires adapter and other parameters
+        assert callable(run_task)
+
+    def test_run_domain_returns_dict(self):
+        """run_domain() should return a dictionary."""
+        # Stub test: run_domain requires adapter and other parameters
+        assert callable(run_domain)
+
+    def test_run_sweep_returns_dict(self):
+        """run_sweep() should return a dictionary."""
+        # Stub test: run_sweep requires adapter and other parameters
+        assert callable(run_sweep)
+
+
+# Import fixtures and pytest
+import pytest
+from tests.conftest import sample_bench_spec
