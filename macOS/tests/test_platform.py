@@ -19,102 +19,107 @@ macOS adaptation notes:
     - Tests verify environment detection and model alias resolution.
 """
 
-import os
+import subprocess
 from pathlib import Path
 
-from harness2.platform.model_manager import (
-    ModelManager,
-    detect_platform,
-    get_model_status,
-    list_available_models,
-    switch_model,
-    unload_models,
-)
-
-
-class TestDetectPlatform:
-    """Test platform detection logic."""
-
-    def test_detect_platform_returns_string(self):
-        """Platform detection should return a string identifier."""
-        platform_str = detect_platform()
-        assert isinstance(platform_str, str)
-        assert len(platform_str) > 0
-
-    def test_detect_platform_contains_macos(self):
-        """Platform detection should indicate macOS."""
-        platform_str = detect_platform()
-        assert "macos" in platform_str.lower() or "darwin" in platform_str.lower()
-
-
-class TestModelManager:
-    """Test ModelManager class."""
-
-    def test_init_default_model(self):
-        """ModelManager should initialize with default model."""
-        manager = ModelManager()
-        assert manager.current_model is not None
-
-    def test_init_with_custom_model(self):
-        """ModelManager should accept custom model alias."""
-        manager = ModelManager(model_alias="35b")
-        assert manager.current_model == "lmstudio-community/qwen3.6-35b-a3b-mlx"
-
-    def test_init_with_invalid_alias(self):
-        """ModelManager should raise ValueError for invalid alias."""
-        with pytest.raises(ValueError):
-            ModelManager(model_alias="invalid_alias")
-
-    def test_status_returns_dict(self):
-        """ModelManager.status() should return a dictionary."""
-        manager = ModelManager()
-        status = manager.status()
-        assert isinstance(status, dict)
-        assert "model" in status
-        assert "status" in status
-
-    def test_switch_model(self, tmp_workspace: Path):
-        """ModelManager.switch() should update current model."""
-        manager = ModelManager()
-        result = manager.switch("27b", workspace=tmp_workspace)
-        assert result is True
-
-    def test_switch_invalid_model(self, tmp_workspace: Path):
-        """ModelManager.switch() should raise ValueError for invalid alias."""
-        manager = ModelManager()
-        with pytest.raises(ValueError):
-            manager.switch("invalid_alias", workspace=tmp_workspace)
-
-    def test_unload_models(self, tmp_workspace: Path):
-        """ModelManager.unload() should unload all models."""
-        manager = ModelManager()
-        result = manager.unload(workspace=tmp_workspace)
-        assert result is True
-
-
-class TestModelManagementFunctions:
-    """Test standalone model management functions."""
-
-    def test_list_available_models_returns_list(self):
-        """list_available_models() should return a list."""
-        models = list_available_models()
-        assert isinstance(models, list)
-
-    def test_get_model_status_returns_dict(self):
-        """get_model_status() should return a dictionary."""
-        status = get_model_status("lmstudio-community/qwen3.6-35b-a3b-mlx")
-        assert isinstance(status, dict)
-
-    def test_switch_model_function(self, tmp_workspace: Path):
-        """switch_model() should switch to specified model."""
-        result = switch_model("35b", workspace=tmp_workspace)
-        assert result is True
-
-    def test_unload_models_function(self, tmp_workspace: Path):
-        """unload_models() should unload all models."""
-        result = unload_models(workspace=tmp_workspace)
-        assert result is True
-
-
-# Import pytest for pytest.raises
 import pytest
+
+from harness2 import platform as hp
+from harness2.core.spec import ALIAS_TO_ID, MODEL_ALIASES
+from harness2.platform import model_manager as mm
+
+
+@pytest.fixture
+def fake_llm(tmp_path: Path, monkeypatch):
+    """Point model_manager at a fake `llm` file and record the calls (never runs a real one)."""
+    llm = tmp_path / "llm"
+    llm.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(mm, "LLM_PATH", llm)
+    calls: list[list[str]] = []
+    state = {"rc": 0, "out": ""}
+
+    def fake_run(args, timeout=120):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, state["rc"], stdout=state["out"], stderr="")
+
+    monkeypatch.setattr(mm, "_run_llm", fake_run)
+    return calls, state
+
+
+class TestEnvironment:
+    def test_check_development_environment_returns_str_dict(self):
+        env = hp.check_development_environment()
+        assert isinstance(env, dict)
+        assert env["python_version"]
+        assert all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
+
+    def test_is_macos_matches_system(self):
+        import platform
+
+        assert hp.is_macos() == (platform.system() == "Darwin")
+
+    def test_macos_version_is_triple(self):
+        v = hp.get_macos_version()
+        assert len(v) == 3 and all(isinstance(x, int) for x in v)
+
+    def test_non_macos_version_is_zero(self, monkeypatch):
+        monkeypatch.setattr(hp, "is_macos", lambda: False)
+        assert hp.get_macos_version() == (0, 0, 0)
+
+
+class TestModelStatus:
+    def test_no_llm_binary(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mm, "LLM_PATH", tmp_path / "missing")
+        status = mm.get_status()
+        assert status.llm_path is None
+        assert not status.has_models
+        assert mm.check_llm_available() is False
+
+    def test_parses_loaded_models(self, fake_llm):
+        _, state = fake_llm
+        state["out"] = "LM Studio\n  model-a [loaded]\nOllama\n  model-b \u2713\n"
+        status = mm.get_status()
+        assert [m.name for m in status.lmstudio_models] == ["model-a"]
+        assert [m.name for m in status.ollama_models] == ["model-b"]
+        assert status.total_loaded == 2
+
+    def test_failed_status_returns_empty(self, fake_llm):
+        _, state = fake_llm
+        state["rc"] = 1
+        assert not mm.get_status().has_models
+
+    def test_check_llm_available(self, fake_llm):
+        assert mm.check_llm_available() is True
+
+
+class TestModelSwitching:
+    def test_list_available_models_matches_spec(self):
+        models = mm.list_available_models()
+        assert isinstance(models, list)
+        assert set(models) == set(MODEL_ALIASES)
+
+    def test_aliases_resolve(self):
+        for alias in ("moe", "35b", "27b"):
+            assert alias in ALIAS_TO_ID
+
+    def test_unload_all(self, fake_llm):
+        calls, _ = fake_llm
+        assert mm.unload_all() is True
+        assert calls == [["off"]]
+
+    def test_load_model(self, fake_llm):
+        calls, _ = fake_llm
+        assert mm.load_model("27b") is True
+        assert calls == [["27b"]]
+
+    def test_switch_unloads_then_loads(self, fake_llm):
+        calls, _ = fake_llm
+        ok, msg = mm.switch_model("35b")
+        assert ok is True and "35b" in msg
+        assert calls == [["off"], ["35b"]]
+
+    def test_switch_reports_failure(self, fake_llm):
+        _, state = fake_llm
+        state["rc"] = 1
+        ok, msg = mm.switch_model("35b")
+        assert ok is False and "unload" in msg.lower()

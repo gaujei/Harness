@@ -41,79 +41,90 @@ class TestReply:
     """Test Reply dataclass."""
 
     def test_reply_creation(self):
-        """Reply should create with required fields."""
-        reply = Reply(text="test response", tokens=100)
+        reply = Reply(label="r1", text="test response", ok=True, cost_usd=0.5)
         assert reply.text == "test response"
-        assert reply.tokens == 100
+        assert reply.cost_usd == 0.5
+        assert bool(reply) is True
 
     def test_reply_defaults(self):
-        """Reply should have sensible defaults."""
-        reply = Reply(text="test")
-        assert reply.tokens == 0
+        reply = Reply(label="r1", text="", ok=False)
+        assert reply.cost_usd == 0.0
+        assert reply.attempts == 0
+        assert reply.audit is None
+        assert bool(reply) is False
+
+
+def _spec(model="test-model", kind="opencode"):
+    from harness2.core.spec import ChannelSpec
+
+    return ChannelSpec(kind=kind, model=model)
 
 
 class TestProposer:
     """Test Proposer class."""
 
     def test_proposer_init(self):
-        """Proposer should initialize with channel spec."""
-        from harness2.core.spec import ChannelSpec
+        proposer = Proposer(_spec())
+        assert proposer.spec.model == "test-model"
+        assert proposer.attempts == 2
 
-        spec = ChannelSpec(kind="opencode", model="test-model")
-        proposer = Proposer(spec)
-        assert proposer is not None
+    def test_proposer_rejects_blank_model(self):
+        with pytest.raises(ValueError):
+            Proposer(_spec(model="  "))
 
-    def test_proposer_name(self):
-        """Proposer should have a name attribute."""
-        from harness2.core.spec import ChannelSpec
+    def test_env_differs_by_channel(self):
+        assert "ANTHROPIC_MODEL" in Proposer(_spec(kind="claude_cli")).env()
+        assert "ANTHROPIC_MODEL" not in Proposer(_spec()).env()
 
-        spec = ChannelSpec(kind="opencode", model="test-model")
-        proposer = Proposer(spec)
-        assert hasattr(proposer, "name")
-
-    def test_proposer_call_raises_not_implemented(self):
-        """Proposer.call() should raise NotImplementedError (stub)."""
-        from harness2.core.spec import ChannelSpec
-
-        spec = ChannelSpec(kind="opencode", model="test-model")
-        proposer = Proposer(spec)
+    def test_proposer_call_raises_not_implemented(self, tmp_path):
+        """call() is a stub on this port until adapter integration lands."""
         with pytest.raises(NotImplementedError):
-            proposer.call("test mission")
+            Proposer(_spec()).call("test mission", tmp_path, "label")
 
 
 class TestHelperFunctions:
     """Test helper functions."""
 
     def test_parse_json_valid(self):
-        """_parse_json should parse valid JSON stdout."""
         from harness2.core.proposer import _parse_json
 
-        result = _parse_json('{"key": "value"}')
-        assert result["key"] == "value"
+        assert _parse_json('{"key": "value"}')["key"] == "value"
 
     def test_parse_json_invalid(self):
-        """_parse_json should handle invalid JSON."""
         from harness2.core.proposer import _parse_json
 
-        result = _parse_json("not json")
-        assert isinstance(result, dict)
+        assert isinstance(_parse_json("not json"), dict)
 
-    def test_strip_oc_banner(self):
-        """_strip_oc_banner should remove OpenCode banner."""
+    def test_strip_oc_banner_noop_without_banner(self):
         from harness2.core.proposer import _strip_oc_banner
 
-        result = _strip_oc_banner("Banner\n---\nContent")
-        assert "Banner" not in result
+        assert _strip_oc_banner("hello\nworld") == "hello\nworld"
+        assert _strip_oc_banner("") == ""
 
-    def test_opencode_stdout(self):
-        """_opencode_stdout should parse stdout into text and cost."""
+    def test_strip_oc_banner_removes_migration_line(self):
+        from harness2.core.proposer import _strip_oc_banner
+
+        out = _strip_oc_banner("Database migration complete.\nanswer")
+        assert "migration" not in out
+        assert "answer" in out
+
+    def test_opencode_stdout_plain_text(self):
         from harness2.core.proposer import _opencode_stdout
 
-        text, cost = _opencode_stdout('{"output": "test", "cost": 0.1}')
-        assert isinstance(text, str)
-        assert isinstance(cost, float)
+        assert _opencode_stdout("just text") == ("just text", "")
+
+    def test_opencode_stdout_json_events(self):
+        from harness2.core.proposer import _opencode_stdout
+
+        lines = "\n".join(
+            [
+                '{"type": "text", "part": {"type": "text", "text": "hello"}}',
+                '{"type": "error", "error": {"name": "Boom", "data": {"message": "bad"}}}',
+            ]
+        )
+        text, err = _opencode_stdout(lines)
+        assert text == "hello"
+        assert err == "bad"
 
 
-# Import fixtures and pytest
 import pytest
-from tests.conftest import sample_channel_spec

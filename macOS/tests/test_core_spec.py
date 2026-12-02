@@ -26,6 +26,7 @@ from harness2.core.spec import (
     BenchSpec,
     BenchmarkAdapter,
     ChannelSpec,
+    BenchPrompts,
 )
 
 
@@ -82,19 +83,53 @@ class TestChannelSpec:
             spec.kind = "new_kind"
 
 
+def _bench(**kw):
+    from pathlib import Path
+
+    kw.setdefault("name", "test_bench")
+    kw.setdefault("runs_root", Path("runs"))
+    kw.setdefault("install_mode", "workspace_agents_md")
+    kw.setdefault("prompts", BenchPrompts(work="drafting"))
+    kw.setdefault(
+        "channels",
+        {
+            "proposer": ChannelSpec(kind="opencode", model="m"),
+            "selector": ChannelSpec(kind="opencode", model="m"),
+        },
+    )
+    return BenchSpec(**kw)
+
+
 class TestBenchSpec:
     """Test BenchSpec dataclass."""
 
     def test_bench_spec_creation(self):
-        """BenchSpec should create with required fields."""
-        spec = BenchSpec(name="test_bench", substrate="oc")
+        spec = _bench()
         assert spec.name == "test_bench"
-        assert spec.substrate == "oc"
+        assert spec.install_mode == "workspace_agents_md"
 
-    def test_bench_spec_default_channels(self):
-        """BenchSpec should have default channels."""
-        spec = BenchSpec(name="test_bench", substrate="oc")
-        assert "proposer" in spec.channels
+    def test_bench_spec_defaults(self):
+        spec = _bench()
+        assert spec.domain_word == "domain"
+        assert spec.obs_trunc == 50_000
+        assert spec.allow_subagents is False
+
+    def test_requires_proposer_and_selector_channels(self):
+        ch = ChannelSpec(kind="opencode", model="m")
+        with pytest.raises(ValueError):
+            _bench(channels={"proposer": ch})
+
+    def test_invalid_install_mode(self):
+        with pytest.raises(ValueError):
+            _bench(install_mode="nope")
+
+    def test_obs_trunc_floor(self):
+        with pytest.raises(ValueError):
+            _bench(obs_trunc=100)
+
+    def test_reserved_scripts_must_be_bare_py(self):
+        with pytest.raises(ValueError):
+            _bench(reserved_scripts=frozenset({"a/b.py"}))
 
 
 class TestBenchmarkAdapter:

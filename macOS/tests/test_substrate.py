@@ -21,6 +21,8 @@ macOS adaptation notes:
 
 from pathlib import Path
 
+import pytest
+
 from harness2.substrate.base import Install, Launcher, RunRequest, Substrate
 from harness2.substrate.codex import CodexSubstrate, CODEX_SURFACE
 from harness2.substrate.opencode import OpencodeSubstrate, OPENCODE_SURFACE
@@ -60,14 +62,29 @@ class TestOpencodeSubstrate:
         surface = substrate.surface()
         assert surface.name == "opencode"
 
-    def test_opencode_materialise(self, tmp_tree):
-        """OpencodeSubstrate.materialise() should return Install."""
-        substrate = OpencodeSubstrate()
-        from harness2.core.spec import BenchSpec
-
-        spec = BenchSpec(name="test", substrate="oc")
-        install = substrate.materialise(tmp_tree, spec, {})
+    def test_opencode_materialise(self, tmp_oc_tree, make_bench_spec):
+        """materialise() stages a copy of the tree and fingerprints it."""
+        install = OpencodeSubstrate().materialise(tmp_oc_tree, make_bench_spec(), {})
         assert isinstance(install, Install)
+        assert (install.staging_dir / "systemprompt.md").is_file()
+        assert install.extras["install_mode"] == "workspace_agents_md"
+        assert install.fingerprint
+
+    def test_opencode_materialise_writes_ctx_files(self, tmp_oc_tree, make_bench_spec):
+        install = OpencodeSubstrate().materialise(
+            tmp_oc_tree, make_bench_spec(), {"file:notes/a.txt": "hi"}
+        )
+        assert (install.staging_dir / "notes" / "a.txt").read_text(encoding="utf-8") == "hi"
+
+    def test_opencode_materialise_rejects_codex_mode(self, tmp_oc_tree, make_bench_spec):
+        with pytest.raises(ValueError):
+            OpencodeSubstrate().materialise(
+                tmp_oc_tree, make_bench_spec(install_mode="codex_root"), {}
+            )
+
+    def test_opencode_materialise_rejects_non_tree(self, tmp_workspace, make_bench_spec):
+        with pytest.raises(ValueError):
+            OpencodeSubstrate().materialise(tmp_workspace, make_bench_spec(), {})
 
     def test_opencode_execute_raises_without_launcher(self):
         """OpencodeSubstrate.execute() should raise without launcher."""
@@ -75,11 +92,35 @@ class TestOpencodeSubstrate:
         with pytest.raises(RuntimeError):
             substrate.execute("test-task", Install(staging_dir=Path("/tmp"), fingerprint="fp"), [], 3600)
 
-    def test_opencode_preflight_is_stub(self):
-        """OpencodeSubstrate.preflight() should be a stub."""
-        substrate = OpencodeSubstrate()
-        # Should not raise (stub implementation)
-        substrate.preflight()
+    def test_opencode_preflight_missing_checkout(self, tmp_path, monkeypatch):
+        from harness2.substrate import opencode as oc
+
+        monkeypatch.setattr(oc, "_OPENCODE_DIR_DEFAULT", tmp_path / "none")
+        with pytest.raises(RuntimeError, match="checkout missing"):
+            OpencodeSubstrate().preflight()
+
+    def test_opencode_preflight_missing_bun(self, tmp_path, monkeypatch):
+        from harness2.substrate import opencode as oc
+
+        index = tmp_path / "oc" / "packages" / "opencode" / "src" / "index.ts"
+        index.parent.mkdir(parents=True)
+        index.write_text("", encoding="utf-8")
+        monkeypatch.setattr(oc, "_OPENCODE_DIR_DEFAULT", tmp_path / "oc")
+        monkeypatch.setattr(oc, "_BUN_DEFAULT", tmp_path / "no-bun")
+        with pytest.raises(RuntimeError, match="bun not found"):
+            OpencodeSubstrate().preflight()
+
+    def test_opencode_preflight_ok(self, tmp_path, monkeypatch):
+        from harness2.substrate import opencode as oc
+
+        index = tmp_path / "oc" / "packages" / "opencode" / "src" / "index.ts"
+        index.parent.mkdir(parents=True)
+        index.write_text("", encoding="utf-8")
+        bun = tmp_path / "bun"
+        bun.write_text("", encoding="utf-8")
+        monkeypatch.setattr(oc, "_OPENCODE_DIR_DEFAULT", tmp_path / "oc")
+        monkeypatch.setattr(oc, "_BUN_DEFAULT", bun)
+        OpencodeSubstrate().preflight()
 
 
 class TestCodexSubstrate:
@@ -96,14 +137,19 @@ class TestCodexSubstrate:
         surface = substrate.surface()
         assert surface.name == "codex"
 
-    def test_codex_materialise(self, tmp_tree):
-        """CodexSubstrate.materialise() should return Install."""
-        substrate = CodexSubstrate()
-        from harness2.core.spec import BenchSpec
-
-        spec = BenchSpec(name="test", substrate="cx")
-        install = substrate.materialise(tmp_tree, spec, {})
+    def test_codex_materialise(self, tmp_tree, make_bench_spec):
+        """materialise() stages only the codex root entries."""
+        spec = make_bench_spec(install_mode="codex_root")
+        (tmp_tree / "stray.txt").write_text("x", encoding="utf-8")
+        install = CodexSubstrate().materialise(tmp_tree, spec, {"k": "v"})
         assert isinstance(install, Install)
+        assert (install.staging_dir / "AGENTS.md").is_file()
+        assert not (install.staging_dir / "stray.txt").exists()
+        assert install.extras == {"install_mode": "codex_root", "k": "v"}
+
+    def test_codex_materialise_rejects_other_mode(self, tmp_tree, make_bench_spec):
+        with pytest.raises(ValueError):
+            CodexSubstrate().materialise(tmp_tree, make_bench_spec(), {})
 
     def test_codex_exec_argv(self):
         """CodexSubstrate.exec_argv() should return command arguments."""
@@ -112,13 +158,31 @@ class TestCodexSubstrate:
         assert isinstance(argv, list)
         assert len(argv) > 0
 
-    def test_codex_preflight_is_stub(self):
-        """CodexSubstrate.preflight() should be a stub."""
-        substrate = CodexSubstrate()
-        # Should not raise (stub implementation)
-        substrate.preflight()
+    def test_codex_preflight_requires_env(self, monkeypatch):
+        monkeypatch.delenv("HARNESS2_CODEX_BASE_URL", raising=False)
+        with pytest.raises(RuntimeError, match="HARNESS2_CODEX_BASE_URL"):
+            CodexSubstrate().preflight()
 
+    def test_codex_preflight_rejects_non_http_url(self, monkeypatch):
+        from harness2.substrate import codex as cx
 
-# Import fixtures and pytest
-import pytest
-from tests.conftest import sample_bench_spec
+        monkeypatch.setenv("HARNESS2_CODEX_BASE_URL", "ftp://x")
+        monkeypatch.setenv("HARNESS2_CODEX_API_KEY", "k")
+        monkeypatch.setattr(cx, "_CODEX_BASE_URL_DEFAULT", "ftp://x")
+        with pytest.raises(RuntimeError, match="HTTP"):
+            CodexSubstrate().preflight()
+
+    def test_codex_preflight_connects_to_endpoint(self, monkeypatch):
+        import socket
+
+        from harness2.substrate import codex as cx
+
+        with socket.socket() as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            url = f"http://127.0.0.1:{srv.getsockname()[1]}"
+            monkeypatch.setenv("HARNESS2_CODEX_BASE_URL", url)
+            monkeypatch.setenv("HARNESS2_CODEX_API_KEY", "k")
+            monkeypatch.setattr(cx, "_CODEX_BASE_URL_DEFAULT", url)
+            CodexSubstrate().preflight()
+

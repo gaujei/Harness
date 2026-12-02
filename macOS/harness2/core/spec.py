@@ -214,6 +214,29 @@ INSTALL_MODES = (
 
 
 @dataclass(frozen=True)
+class SurfaceSpec:
+    """The editable surface of one agent framework: paths, caps and per-surface rules."""
+
+    name: str
+    always_on: tuple[str, ...]
+    always_on_max: int
+    always_on_cap_reason: str
+    skill_dir: str
+    skill_name_rule: str
+    trigger_hint: str
+    autotrigger_file: str
+    trigger_line: str
+    subagent_requires_mode: bool
+    plugin_dir: str | None
+    hooks_file: str | None
+    hook_events: frozenset[str] = frozenset()
+    compile_skill_scripts: bool = False
+    reject_empty_always_on: bool = False
+
+    stubs: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class BenchSpec:
     """Static description of one (benchmark, substrate) cell.
 
@@ -367,6 +390,7 @@ def resolve_prompts(adapter: BenchmarkAdapter, task_id: str) -> BenchPrompts:
 
 __all__ = [
     "BenchSpec",
+    "SurfaceSpec",
     "BenchPrompts",
     "ChannelSpec",
     "BenchmarkAdapter",

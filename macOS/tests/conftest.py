@@ -45,6 +45,15 @@ def tmp_tree(tmp_workspace: Path) -> Path:
 
 
 @pytest.fixture
+def tmp_oc_tree(tmp_workspace: Path) -> Path:
+    """A minimal OpenCode harness tree (its always-on files differ from codex's AGENTS.md)."""
+    tree_dir = tmp_workspace / "oc_tree"
+    tree_dir.mkdir()
+    (tree_dir / "systemprompt.md").write_text("# system prompt\n", encoding="utf-8")
+    return tree_dir
+
+
+@pytest.fixture
 def tmp_staged(tmp_workspace: Path) -> Path:
     """Create a temporary staged directory for substrate materialise()."""
     staged_dir = tmp_workspace / "staged"
@@ -102,11 +111,26 @@ def sample_channel_spec():
 
 
 @pytest.fixture
-def sample_bench_spec():
-    """Create a minimal BenchSpec for testing."""
-    from harness2.core.spec import BenchSpec
+def make_bench_spec(tmp_path: Path):
+    """Factory for a valid BenchSpec; override any field via keyword arguments."""
+    from harness2.core.spec import BenchPrompts, BenchSpec, ChannelSpec
 
-    return BenchSpec(name="test_bench", substrate="oc", channels={"proposer": None})
+    def _make(**kw):
+        ch = ChannelSpec(kind="opencode", model="test-model")
+        kw.setdefault("name", "test_bench")
+        kw.setdefault("runs_root", tmp_path / "runs")
+        kw.setdefault("install_mode", "workspace_agents_md")
+        kw.setdefault("prompts", BenchPrompts(work="drafting"))
+        kw.setdefault("channels", {"proposer": ch, "selector": ch})
+        return BenchSpec(**kw)
+
+    return _make
+
+
+@pytest.fixture
+def sample_bench_spec(make_bench_spec):
+    """Create a minimal valid BenchSpec for testing."""
+    return make_bench_spec()
 
 
 @pytest.fixture

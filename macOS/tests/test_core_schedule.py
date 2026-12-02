@@ -95,19 +95,34 @@ class TestTaskResult:
     """Test TaskResult dataclass."""
 
     def test_task_result_creation(self):
-        """TaskResult should create with required fields."""
-        result = TaskResult(
-            task_id="test-task",
-            run_id="run-001",
-            status="completed",
-        )
+        result = TaskResult(task_id="test-task", domain="d", k=2, status="ok")
         assert result.task_id == "test-task"
-        assert result.status == "completed"
+        assert result.status == "ok"
 
     def test_task_result_defaults(self):
-        """TaskResult should have sensible defaults."""
-        result = TaskResult(task_id="test", run_id="run-001")
-        assert result.status == "pending"
+        result = TaskResult(task_id="test", domain="d", k=1)
+        assert result.status == "running"
+        assert result.seed is None
+        assert result.errors == []
+
+    def test_to_dict_roundtrip_keys(self):
+        d = TaskResult(task_id="t", domain="d", k=1).to_dict()
+        assert {"task_id", "domain", "k", "seed", "status", "modes", "errors"} <= set(d)
+
+
+class TestWriteSummary:
+    """summary.json writing goes through the cross-platform file lock."""
+
+    def test_write_and_merge(self, tmp_path):
+        import json
+
+        from harness2.core.schedule import _write_summary
+
+        path = tmp_path / "summary.json"
+        _write_summary(path, TaskResult(task_id="t", domain="d", k=1, status="ok"))
+        assert json.loads(path.read_text(encoding="utf-8"))["task_id"] == "t"
+        _write_summary(path, TaskResult(task_id="t", domain="d", k=1, status="ok"))
+        assert path.with_suffix(".lock").exists()
 
 
 class TestScheduleFunctions:

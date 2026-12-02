@@ -32,29 +32,26 @@ from harness2.substrate.codex import CodexSubstrate
 class TestCoreToSubstrateIntegration:
     """Test core-to-substrate module integration."""
 
-    def test_opencode_surface_compatible_with_materialise(self, tmp_tree):
+    def test_opencode_surface_compatible_with_materialise(self, tmp_oc_tree, make_bench_spec):
         """OpencodeSubstrate should accept trees created by core/tree functions."""
         from harness2.core.tree import read_tree, validate
 
         substrate = OpencodeSubstrate()
-        tree = read_tree(substrate.surface(), tmp_tree)
-        errors = validate(substrate.surface(), tmp_tree)
-        assert isinstance(errors, list)
+        tree = read_tree(substrate.surface(), tmp_oc_tree)
+        assert validate(substrate.surface(), tree)["n_files"] == len(tree)
 
-        spec = BenchSpec(name="test", substrate="oc")
-        install = substrate.materialise(tmp_tree, spec, {})
+        install = substrate.materialise(tmp_oc_tree, make_bench_spec(), {})
         assert isinstance(install, Install)
 
-    def test_codex_surface_compatible_with_materialise(self, tmp_tree):
+    def test_codex_surface_compatible_with_materialise(self, tmp_tree, make_bench_spec):
         """CodexSubstrate should accept trees created by core/tree functions."""
         from harness2.core.tree import read_tree, validate
 
         substrate = CodexSubstrate()
         tree = read_tree(substrate.surface(), tmp_tree)
-        errors = validate(substrate.surface(), tmp_tree)
-        assert isinstance(errors, list)
+        assert validate(substrate.surface(), tree)["n_files"] == len(tree)
 
-        spec = BenchSpec(name="test", substrate="cx")
+        spec = make_bench_spec(install_mode="codex_root")
         install = substrate.materialise(tmp_tree, spec, {})
         assert isinstance(install, Install)
 
@@ -88,33 +85,29 @@ class TestPlatformIntegration:
     """Test platform-to-core integration."""
 
     def test_model_manager_compatible_with_spec(self):
-        """ModelManager should use model aliases from core/spec."""
-        from harness2.platform.model_manager import ModelManager
+        """Model manager aliases should all resolve through core/spec."""
         from harness2.core.spec import ALIAS_TO_ID
+        from harness2.platform.model_manager import list_available_models
 
-        manager = ModelManager()
-        for alias in ["moe", "35b", "27b"]:
-            assert alias in ALIAS_TO_ID
+        for alias in list_available_models():
+            if alias != "off":
+                assert alias in ALIAS_TO_ID
 
     def test_platform_detection_compatible_with_substrate(self):
-        """Platform detection should return macOS-compatible identifier."""
-        from harness2.platform.model_manager import detect_platform
+        """Environment report should be a str->str mapping."""
+        from harness2.platform import check_development_environment
 
-        platform_str = detect_platform()
-        assert isinstance(platform_str, str)
-        assert len(platform_str) > 0
+        env = check_development_environment()
+        assert env and all(isinstance(v, str) for v in env.values())
 
 
 class TestEndToEndWorkflow:
     """Test end-to-end workflow simulation."""
 
-    def test_full_workflow_stubs(self, tmp_workspace: Path):
+    def test_full_workflow_stubs(self, tmp_workspace: Path, make_bench_spec):
         """Simulate full workflow with stub modules."""
         # 1. Create spec
-        from harness2.core.spec import BenchSpec, ChannelSpec
-
-        channel = ChannelSpec(kind="opencode", model="lmstudio-community/qwen3.6-35b-a3b-mlx")
-        spec = BenchSpec(name="test_bench", substrate="oc", channels={"proposer": channel})
+        spec = make_bench_spec()
 
         # 2. Create substrate
         substrate = OpencodeSubstrate()
@@ -122,7 +115,7 @@ class TestEndToEndWorkflow:
         # 3. Materialise tree
         tree_dir = tmp_workspace / "tree"
         tree_dir.mkdir()
-        (tree_dir / "AGENTS.md").write_text("# AGENTS.md\n", encoding="utf-8")
+        (tree_dir / "systemprompt.md").write_text("# system prompt\n", encoding="utf-8")
         (tree_dir / ".agents").mkdir()
         (tree_dir / "scripts").mkdir()
         (tree_dir / ".codex").mkdir()
@@ -148,7 +141,3 @@ class TestEndToEndWorkflow:
         modes = parse_modes("parallel")
         assert modes == ("agg",)
 
-
-# Import fixtures and pytest
-import pytest
-from tests.conftest import sample_bench_spec

@@ -143,7 +143,7 @@ class TestCLICommands:
         """cli.demo.main() should return non-zero for stub."""
         from harness2.cli.demo import main
 
-        result = main()
+        result = main([])
         assert result == 1
 
     def test_report_main_returns_nonzero(self):
@@ -171,7 +171,7 @@ class TestCLICommands:
         """cli.bridge.main() should return non-zero for stub."""
         from harness2.cli.bridge import main
 
-        result = main()
+        result = main([])
         assert result == 1
 
     def test_run_sweep_main_returns_nonzero(self):
