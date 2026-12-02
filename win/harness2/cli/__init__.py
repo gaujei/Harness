@@ -44,21 +44,28 @@ _LOCAL = ("status", "switch", "unload", "check-env")
 
 def _cmd_status() -> int:
     from ..platform import check_development_environment
-    from ..platform.model_manager import get_status
+    from ..platform.model_manager import get_status, lms_installed, ollama_installed
 
     print("== environment ==")
     for key, value in check_development_environment().items():
         print(f"  {key}: {value}")
     status = get_status()
     print("== models ==")
-    if status.llm_path is None:
-        print("  `llm` helper not found (see docs); no model information available")
-        return 1
+    lms_ok = lms_installed()
+    ollama_ok = ollama_installed()
+    if lms_ok:
+        print(f"  LM Studio: 可用，已載入 {len(status.lmstudio_models)}")
+    else:
+        print("  LM Studio: 未安裝")
+    if ollama_ok:
+        print(f"  Ollama: 可用，已載入 {len(status.ollama_models)}")
+    else:
+        print("  Ollama: 未安裝")
     if not status.has_models:
         print("  none loaded")
     for m in status.lmstudio_models + status.ollama_models:
         print(f"  [{m.provider}] {m.name}")
-    return 0
+    return 0 if (lms_ok or ollama_ok) else 1
 
 
 def _cmd_switch(alias: str) -> int:

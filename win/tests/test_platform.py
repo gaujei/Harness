@@ -15,11 +15,13 @@
 """Tests for platform/ modules (TEST-02).
 
 Windows adaptation notes:
-    - Tests cover model_manager.py (model switching, status, unload).
+    - Tests cover model_manager.py (lms / ollama switching, status, unload).
     - Tests verify environment detection and model alias resolution.
+    - Backend executables and subprocess.run are faked; no real lms/ollama runs.
 """
 
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -28,22 +30,57 @@ from harness2 import platform as hp
 from harness2.core.spec import ALIAS_TO_ID, MODEL_ALIASES
 from harness2.platform import model_manager as mm
 
+OLLAMA_KEY = "hf.co/lmstudio-community/Qwen3.6-35B-A3B-GGUF:Q4_K_M"
+OLLAMA_PS_HEADER = "NAME ID SIZE PROCESSOR UNTIL\n"
+
+
+class FakeCli:
+    """Records backend calls and returns canned output. Never runs anything."""
+
+    def __init__(self, tmp_path: Path):
+        self.exes = {"lms": tmp_path / "lms.exe", "ollama": tmp_path / "ollama.exe"}
+        self.calls: list[tuple[str, list[str]]] = []
+        self.stdout: dict[tuple[str, str], str] = {}
+        self.stderr: dict[tuple[str, str], str] = {}
+        self.rc: dict[tuple[str, str], int] = {}
+
+    def run(self, args, **kwargs):
+        assert isinstance(args, list), "backend must be called with an argument list"
+        assert kwargs.get("shell", False) is False, "backend must not run through a shell"
+        backend = next((b for b, p in self.exes.items() if str(p) == str(args[0])), None)
+        if backend is None:
+            raise AssertionError(f"unexpected executable: {args[0]}")
+        verb = args[1]
+        key = (backend, verb)
+        self.calls.append((backend, list(args[1:])))
+        return subprocess.CompletedProcess(
+            args,
+            self.rc.get(key, 0),
+            stdout=self.stdout.get(key, ""),
+            stderr=self.stderr.get(key, ""),
+        )
+
 
 @pytest.fixture
-def fake_llm(tmp_path: Path, monkeypatch):
-    """Point model_manager at a fake `llm` file and record the calls (never runs a real one)."""
-    llm = tmp_path / "llm"
-    llm.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr(mm, "LLM_PATH", llm)
-    calls: list[list[str]] = []
-    state = {"rc": 0, "out": ""}
+def _cli(tmp_path: Path, monkeypatch) -> FakeCli:
+    """No backend installed by default; subprocess.run is replaced by the fake."""
+    monkeypatch.setattr(mm, "LMS_PATH", None)
+    monkeypatch.setattr(mm, "OLLAMA_PATH", None)
+    cli = FakeCli(tmp_path)
+    monkeypatch.setattr(mm.subprocess, "run", cli.run)
+    return cli
 
-    def fake_run(args, timeout=120):
-        calls.append(list(args))
-        return subprocess.CompletedProcess(args, state["rc"], stdout=state["out"], stderr="")
 
-    monkeypatch.setattr(mm, "_run_llm", fake_run)
-    return calls, state
+@pytest.fixture
+def fake_lms(_cli: FakeCli, monkeypatch) -> FakeCli:
+    monkeypatch.setattr(mm, "LMS_PATH", _cli.exes["lms"])
+    return _cli
+
+
+@pytest.fixture
+def fake_ollama(_cli: FakeCli, monkeypatch) -> FakeCli:
+    monkeypatch.setattr(mm, "OLLAMA_PATH", _cli.exes["ollama"])
+    return _cli
 
 
 class TestEnvironment:
@@ -83,28 +120,60 @@ class TestEnvironment:
 
 
 class TestModelStatus:
-    def test_no_llm_binary(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(mm, "LLM_PATH", tmp_path / "missing")
+    def test_status_ollama_only(self, fake_ollama: FakeCli):
+        fake_ollama.stdout[("ollama", "ps")] = (
+            OLLAMA_PS_HEADER + "model-a:latest abc123 4.1 GB 100% GPU 4 minutes from now\n"
+        )
+        status = mm.get_status()
+        assert len(status.ollama_models) == 1
+        assert status.lmstudio_models == []
+        assert status.ollama_models[0].name == "model-a:latest"
+        assert mm.check_llm_available() is True
+
+    def test_status_both_backends(self, fake_lms: FakeCli, fake_ollama: FakeCli):
+        fake_lms.stdout[("lms", "ps")] = "IDENTIFIER MODEL STATUS\nqwen-a  qwen.gguf  idle\n"
+        fake_ollama.stdout[("ollama", "ps")] = OLLAMA_PS_HEADER + "model-b:latest abc 1 GB\n"
+        status = mm.get_status()
+        assert [m.name for m in status.lmstudio_models] == ["qwen-a"]
+        assert [m.name for m in status.ollama_models] == ["model-b:latest"]
+        assert status.total_loaded == 2
+
+    def test_no_backends(self, _cli: FakeCli):
         status = mm.get_status()
         assert status.llm_path is None
         assert not status.has_models
+        ok, msg = mm.switch_model("o64")
+        assert ok is False and "未安裝" in msg
         assert mm.check_llm_available() is False
+        assert _cli.calls == []
 
-    def test_parses_loaded_models(self, fake_llm):
-        _, state = fake_llm
-        state["out"] = "LM Studio\n  model-a [loaded]\nOllama\n  model-b \u2713\n"
+    def test_garbage_output_safe(self, fake_ollama: FakeCli):
+        fake_ollama.stdout[("ollama", "ps")] = ("x" * 99 + "\n") * 100_000  # about 10 MB
+        start = time.perf_counter()
         status = mm.get_status()
-        assert [m.name for m in status.lmstudio_models] == ["model-a"]
-        assert [m.name for m in status.ollama_models] == ["model-b"]
-        assert status.total_loaded == 2
+        elapsed = time.perf_counter() - start
+        assert isinstance(status.ollama_models, list)
+        assert elapsed < 5
 
-    def test_failed_status_returns_empty(self, fake_llm):
-        _, state = fake_llm
-        state["rc"] = 1
-        assert not mm.get_status().has_models
+    def test_status_cli_no_backends_exit_1(self, _cli: FakeCli, monkeypatch, capsys):
+        from harness2.cli import _cmd_status
 
-    def test_check_llm_available(self, fake_llm):
-        assert mm.check_llm_available() is True
+        monkeypatch.setattr(hp, "check_development_environment", lambda: {"python_version": "x"})
+        assert _cmd_status() == 1
+        out = capsys.readouterr().out
+        assert out.count("未安裝") == 2
+        assert _cli.calls == []
+
+    def test_status_cli_ollama_only_exit_0(self, fake_ollama: FakeCli, monkeypatch, capsys):
+        from harness2.cli import _cmd_status
+
+        monkeypatch.setattr(hp, "check_development_environment", lambda: {"python_version": "x"})
+        fake_ollama.stdout[("ollama", "ps")] = OLLAMA_PS_HEADER + "model-a:latest abc 1 GB\n"
+        assert _cmd_status() == 0
+        out = capsys.readouterr().out
+        assert "LM Studio: 未安裝" in out
+        assert "Ollama: 可用，已載入 1" in out
+        assert "[ollama] model-a:latest" in out
 
 
 class TestModelSwitching:
@@ -117,24 +186,34 @@ class TestModelSwitching:
         for alias in ("moe", "35b", "27b"):
             assert alias in ALIAS_TO_ID
 
-    def test_unload_all(self, fake_llm):
-        calls, _ = fake_llm
-        assert mm.unload_all() is True
-        assert calls == [["off"]]
+    def test_switch_unloads_then_loads(self, fake_lms: FakeCli, fake_ollama: FakeCli):
+        ok, msg = mm.switch_model("o64")
+        assert ok is True and "o64" in msg
+        assert fake_lms.calls == [
+            ("lms", ["unload", "--all"]),
+            ("ollama", ["ps"]),
+            ("ollama", ["run", OLLAMA_KEY, ""]),
+        ]
 
-    def test_load_model(self, fake_llm):
-        calls, _ = fake_llm
-        assert mm.load_model("27b") is True
-        assert calls == [["27b"]]
+    def test_switch_unknown_alias(self, fake_lms: FakeCli, fake_ollama: FakeCli):
+        ok, msg = mm.switch_model("xxx")
+        assert ok is False
+        for alias in mm.list_available_models():
+            assert alias in msg
+        assert fake_lms.calls == []
 
-    def test_switch_unloads_then_loads(self, fake_llm):
-        calls, _ = fake_llm
-        ok, msg = mm.switch_model("35b")
-        assert ok is True and "35b" in msg
-        assert calls == [["off"], ["35b"]]
+    def test_backend_failure_reported(self, fake_ollama: FakeCli):
+        fake_ollama.rc[("ollama", "run")] = 1
+        fake_ollama.stderr[("ollama", "run")] = "Error: model not found"
+        assert mm.load_model("o64") is False
+        ok, msg = mm.switch_model("o64")
+        assert ok is False
+        assert "model not found" in msg
 
-    def test_switch_reports_failure(self, fake_llm):
-        _, state = fake_llm
-        state["rc"] = 1
-        ok, msg = mm.switch_model("35b")
-        assert ok is False and "unload" in msg.lower()
+    def test_no_shell_injection(self, fake_lms: FakeCli, fake_ollama: FakeCli):
+        for attack in ('" & del *', "o64 & del *", "o64\n--force", "27b; calc", " 35b"):
+            ok, _ = mm.switch_model(attack)
+            assert ok is False
+            assert mm.load_model(attack) is False
+        assert fake_lms.calls == []
+        assert fake_ollama.calls == []
