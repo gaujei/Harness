@@ -45,6 +45,7 @@ from pathlib import Path
 from .spec import ChannelSpec
 
 SYSTEM_ARG_MAX = 120_000
+_CLI_SYSTEM_HINT = "Follow the SYSTEM INSTRUCTIONS block at the top of the message."
 
 # Windows settings: environment variables with defaults (upstream read these from config.py).
 BUN = Path(
@@ -277,8 +278,49 @@ class Proposer:
     def _claude_cli(
         self, cwd: Path, mission: str, system: str, wall: int
     ) -> tuple[str, float, str]:
-        """Stubbed on Windows. Raises NotImplementedError."""
-        raise NotImplementedError("_claude_cli is stubbed on Windows")
+        """Run `claude -p --output-format json` once. Returns (text, cost_usd, err).
+
+        Raises subprocess.TimeoutExpired when the wall clock runs out (call() handles it).
+        """
+        cli = shutil.which("claude") or "claude"
+        cmd = [cli, "-p", "--output-format", "json", "--effort", self.spec.effort]
+        if self.spec.skip_permissions:
+            cmd.insert(1, "--dangerously-skip-permissions")
+        # A .cmd/.bat shim runs through cmd.exe, which reads & % " in argv: system goes to stdin.
+        via_shim = cli.lower().endswith((".cmd", ".bat"))
+        stdin = mission
+        if system:
+            if via_shim or len(system) > SYSTEM_ARG_MAX:
+                stdin = f"# SYSTEM INSTRUCTIONS\n\n{system}\n\n# END\n\n{mission}"
+                cmd += ["--append-system-prompt", _CLI_SYSTEM_HINT]
+            else:
+                cmd += ["--append-system-prompt", system]
+        p = subprocess.run(
+            cmd,
+            input=stdin,
+            cwd=cwd,
+            env=self.env(),
+            text=True,
+            encoding="utf-8",
+            errors="replace",  # cmd.exe may print its own messages in a local code page
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=wall,
+        )
+        stdout = (p.stdout or "").strip()
+        payload = _parse_json(stdout)
+        # _parse_json falls back to {"result": raw} when stdout is not JSON; that is not a reply.
+        is_json = payload.get("result") != stdout
+        text = str(payload.get("result") or payload.get("text") or "")
+        if p.returncode != 0 and not is_json:
+            text = ""
+        err = ""
+        if payload.get("is_error") or payload.get("subtype") not in (None, "success"):
+            err = f"CLI error: {payload.get('subtype')} {text[:200]}"
+            text = ""
+        elif p.returncode != 0 and not text.strip():
+            err = f"rc={p.returncode}: {(p.stderr or '')[-300:]}"
+        return text, float(payload.get("total_cost_usd") or 0.0), err
 
     def _opencode(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
         """Stubbed on Windows. Raises NotImplementedError."""
@@ -353,6 +395,7 @@ class Proposer:
                     "wall_s": r.wall_s,
                     "cost_usd": r.cost_usd,
                     "error": r.error,
+                    "skip_permissions": self.spec.skip_permissions,
                 },
                 indent=2,
             ),

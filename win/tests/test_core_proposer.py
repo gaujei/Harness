@@ -20,15 +20,23 @@ Windows adaptation notes:
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from harness2.core.proposer import Proposer, ProposerError, Reply, _call_fingerprint
+from harness2.core.proposer import (
+    SYSTEM_ARG_MAX,
+    Proposer,
+    ProposerError,
+    Reply,
+    _call_fingerprint,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -394,3 +402,160 @@ class TestCallLoop:
             assert r.ok
         assert len(fake.calls) == 2
         assert context_seen == [False, False]
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+FAKE_PY = FIXTURES / "fake_claude.py"
+FAKE_CMD = FIXTURES / "fake_claude.cmd"
+OK_JSON = '{"result":"ok","total_cost_usd":0.02,"subtype":"success"}'
+
+
+class _FakeCli:
+    """Points `claude` at a fake CLI, records every subprocess command, and reads what it got."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self._monkeypatch = monkeypatch
+        self._which = shutil.which  # already the guard's version
+        self.cmds: list[list[str]] = []
+        self.record_file = tmp_path / "fake_record.json"
+        monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(self.record_file))
+        # fake_claude.cmd calls `python`; make that resolve to this interpreter in any shell.
+        monkeypatch.setenv(
+            "PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")
+        )
+        for name in ("FAKE_CLAUDE_STDOUT", "FAKE_CLAUDE_STDERR", "FAKE_CLAUDE_RC", "FAKE_CLAUDE_SLEEP"):
+            monkeypatch.delenv(name, raising=False)
+        real_run = subprocess.run
+
+        def spy(cmd, *args, **kwargs):
+            self.cmds.append(list(cmd))
+            # A .py cli cannot be exec'd directly on Windows; run it through this interpreter.
+            if str(cmd[0]).lower().endswith(".py"):
+                cmd = [sys.executable, *cmd]
+            return real_run(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", spy)
+
+    def use(self, path):
+        which = self._which
+
+        def fake_which(name, *args, **kwargs):
+            return str(path) if name == "claude" else which(name, *args, **kwargs)
+
+        self._monkeypatch.setattr(shutil, "which", fake_which)
+
+    def set(self, **env):
+        names = {"stdout": "STDOUT", "stderr": "STDERR", "rc": "RC", "sleep": "SLEEP"}
+        for key, value in env.items():
+            self._monkeypatch.setenv(f"FAKE_CLAUDE_{names[key]}", str(value))
+
+    def record(self) -> dict:
+        return json.loads(self.record_file.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def fake_cli(monkeypatch, tmp_path):
+    return _FakeCli(monkeypatch, tmp_path)
+
+
+def _cli_spec(**kwargs):
+    from harness2.core.spec import ChannelSpec
+
+    return ChannelSpec(kind="claude_cli", model="test-model", **kwargs)
+
+
+class TestClaudeCli:
+    """Proposer._claude_cli backend, Windows form (WIN-PROP task 3). Only fake CLIs run."""
+
+    def test_claude_cli_success(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)
+        fake_cli.set(stdout=OK_JSON)
+        out = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert out == ("ok", 0.02, "")
+
+    def test_claude_cli_no_skip_permissions_by_default(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)
+        fake_cli.set(stdout=OK_JSON)
+        Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        cmd = fake_cli.cmds[-1]
+        assert "--dangerously-skip-permissions" not in cmd
+        assert "-p" in cmd
+        assert cmd[cmd.index("--output-format") + 1] == "json"
+        assert "--effort" in cmd
+
+    def test_claude_cli_skip_permissions_opt_in(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)
+        fake_cli.set(stdout=OK_JSON)
+        audit = tmp_path / "audit"
+        p = Proposer(_cli_spec(skip_permissions=True), audit_dir=audit)
+        p.call("mission", None, "lbl")
+        assert "--dangerously-skip-permissions" in fake_cli.cmds[-1]
+        meta = json.loads(next(audit.glob("*.meta.json")).read_text(encoding="utf-8"))
+        assert meta["skip_permissions"] is True
+
+    def test_claude_cli_error_payload(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)
+        fake_cli.set(stdout='{"is_error":true,"subtype":"error_max_turns","result":"x"}')
+        text, _cost, err = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert text == ""
+        assert "error_max_turns" in err
+
+    def test_claude_cli_bad_json_rc1(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)
+        fake_cli.set(stdout="not json", stderr="tail-of-stderr", rc=1)
+        text, _cost, err = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert text == ""
+        assert "rc=1" in err
+        assert "tail-of-stderr" in err
+
+    def test_claude_cli_long_system_goes_to_stdin(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)  # not a .cmd: only the length rule applies
+        fake_cli.set(stdout=OK_JSON)
+        system = "S" * (SYSTEM_ARG_MAX + 1)
+        Proposer(_cli_spec())._claude_cli(tmp_path, "MISSION-BODY", system, 30)
+        stdin = fake_cli.record()["stdin"]
+        assert stdin.startswith("# SYSTEM INSTRUCTIONS")
+        assert stdin.endswith("MISSION-BODY")
+        cmd = fake_cli.cmds[-1]
+        assert cmd[cmd.index("--append-system-prompt") + 1] == (
+            "Follow the SYSTEM INSTRUCTIONS block at the top of the message."
+        )
+        assert not any(system in arg for arg in cmd)
+
+    def test_claude_cli_mission_not_in_argv(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)
+        fake_cli.set(stdout=OK_JSON)
+        mission = 'say " & del * `x` %PATH%'
+        Proposer(_cli_spec())._claude_cli(tmp_path, mission, "", 30)
+        assert not any(mission in arg or "del *" in arg for arg in fake_cli.cmds[-1])
+        assert fake_cli.record()["stdin"] == mission
+
+    def test_claude_cli_timeout_propagates(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_PY)
+        fake_cli.set(stdout=OK_JSON, sleep=5)
+        with pytest.raises(subprocess.TimeoutExpired):
+            Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 1)
+
+    def test_claude_cli_resolves_cmd_shim(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_CMD)
+        fake_cli.set(stdout=OK_JSON)
+        out = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert out == ("ok", 0.02, "")
+        assert fake_cli.cmds[-1][0].lower().endswith(".cmd")
+
+    def test_claude_cli_system_not_in_argv_on_cmd_shim(self, fake_cli, tmp_path):
+        fake_cli.use(FAKE_CMD)
+        fake_cli.set(stdout=OK_JSON)
+        system = 'rules" & echo pwned > marker.txt\n%PATH% line two'
+        mission = "do it"
+        Proposer(_cli_spec())._claude_cli(tmp_path, mission, system, 30)
+        cmd = fake_cli.cmds[-1]
+        assert cmd[cmd.index("--append-system-prompt") + 1] == (
+            "Follow the SYSTEM INSTRUCTIONS block at the top of the message."
+        )
+        for arg in cmd:
+            assert "pwned" not in arg and "marker" not in arg and "%PATH%" not in arg
+        rec = fake_cli.record()
+        assert rec["stdin"] == f"# SYSTEM INSTRUCTIONS\n\n{system}\n\n# END\n\n{mission}"
+        assert not any("pwned" in arg for arg in rec["argv"])
+        assert not (tmp_path / "marker.txt").exists()
