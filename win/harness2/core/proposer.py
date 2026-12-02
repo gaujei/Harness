@@ -18,7 +18,7 @@ Windows adaptation notes:
     - Fully ported from upstream (Google LLC).
     - `ChannelSpec` imported from `spec.py` (CORE-SPEC-01).
     - Google Cloud Vertex API calls replaced with Windows-compatible stubs.
-    - `Proposer.call()` stubbed: returns placeholder Reply until adapter integration.
+    - `Proposer.call()` runs the upstream main loop; backends are `_claude_cli` and `_opencode`.
     - Helper functions (_parse_json, _opencode_stdout, _call_fingerprint) fully ported.
 
 OpenCode reads output/answer.md or the final message; the Claude CLI reads the
@@ -47,16 +47,6 @@ from .spec import ChannelSpec
 SYSTEM_ARG_MAX = 120_000
 _CLI_SYSTEM_HINT = "Follow the SYSTEM INSTRUCTIONS block at the top of the message."
 
-# Windows settings: environment variables with defaults (upstream read these from config.py).
-BUN = Path(
-    os.environ.get("HARNESS2_BUN_PATH")
-    or str(Path.home() / ".bun" / "bin" / ("bun.exe" if os.name == "nt" else "bun"))
-)
-OPENCODE_DIR = Path(
-    os.environ.get("HARNESS2_OPENCODE_DIR") or str(Path.home() / "workspaces" / "opencode")
-)
-
-
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name) or default)
@@ -83,6 +73,12 @@ _SCRUB_NAMES = frozenset(
         "AWS_ACCESS_KEY_ID",
         "AWS_SESSION_TOKEN",
         "AWS_BEARER_TOKEN_BEDROCK",
+        "SLACK_BOT_TOKEN",
+        "SLACK_WEBHOOK_URL",
+        "JIRA_API_TOKEN",
+        "HARNESS2_BRIDGE_KEY",
+        "ANTHROPIC_BEDROCK_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
     }
 )
 _SCRUB_PATTERNS = ("*_API_KEY", "*_SECRET*")
@@ -139,7 +135,7 @@ class Proposer:
     Windows adaptation notes:
         - `project` and `region` fields kept for API compatibility (unused on Windows).
         - `env()` returns a minimal environment dict (no Google Cloud credentials).
-        - `call()` is stubbed: raises NotImplementedError until adapter integration.
+        - `call()` runs the upstream main loop; backends are `_claude_cli` and `_opencode`.
     """
 
     spec: ChannelSpec

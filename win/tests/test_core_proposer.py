@@ -247,11 +247,32 @@ class TestHelpersAndEnv:
         monkeypatch.setenv("BAR_SECRET", "test-value")
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-value")
         monkeypatch.setenv("GITHUB_TOKEN", "test-value")
+        named = [
+            "SLACK_BOT_TOKEN",
+            "SLACK_WEBHOOK_URL",
+            "JIRA_API_TOKEN",
+            "HARNESS2_BRIDGE_KEY",
+            "ANTHROPIC_BEDROCK_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+        ]
+        for name in named:
+            monkeypatch.setenv(name, "test-value")
         env = Proposer(_spec()).env()
         assert "FOO_API_KEY" not in env
         assert "BAR_SECRET" not in env
         assert "ANTHROPIC_AUTH_TOKEN" not in env
+        for name in named:
+            assert name not in env, name
         assert env["GITHUB_TOKEN"] == "test-value"
+
+    def test_env_non_claude_kind_keeps_its_provider_key(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-value")
+        monkeypatch.setenv("OPENAI_API_KEY", "test-value")
+        monkeypatch.setenv("GOOGLE_API_KEY", "test-value")
+        env = Proposer(_spec(model="anthropic/test-model", kind="opencode")).env()
+        assert env["ANTHROPIC_API_KEY"] == "test-value"
+        assert "OPENAI_API_KEY" not in env
+        assert "GOOGLE_API_KEY" not in env
 
 
 import pytest
