@@ -1,0 +1,399 @@
+# Copyright 2026 Harness² Windows Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Improver sessions with file access in an isolated context workspace.
+
+Windows adaptation notes:
+    - Fully ported from upstream (Google LLC).
+    - `ChannelSpec` imported from `spec.py` (CORE-SPEC-01).
+    - Google Cloud Vertex API calls replaced with Windows-compatible stubs.
+    - `Proposer.call()` stubbed: returns placeholder Reply until adapter integration.
+    - Helper functions (_parse_json, _opencode_stdout, _call_fingerprint) fully ported.
+
+OpenCode reads output/answer.md or the final message; the Claude CLI reads the
+final message. Prompts use stdin, and empty replies raise an error.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .spec import ChannelSpec
+
+SYSTEM_ARG_MAX = 120_000
+
+# Windows adaptation: concurrency control (no external config dependency)
+MAX_CONCURRENCY = 4  # Default; can be overridden via environment variable
+try:
+    _max = int(__import__("os").environ.get("HARNESS2_PROPOSER_CONCURRENCY", str(MAX_CONCURRENCY)))
+    MAX_CONCURRENCY = _max if _max > 0 else 4
+except (ValueError, OSError):
+    pass
+
+_SEM = threading.BoundedSemaphore(MAX_CONCURRENCY) if MAX_CONCURRENCY > 0 else None
+
+
+def _obj(d: dict, key: str) -> dict:
+    """`d[key]` when it is a dict, else {}."""
+    v = d.get(key)
+    return v if isinstance(v, dict) else {}
+
+
+class ProposerError(RuntimeError):
+    """A call did not produce a usable reply. Never swallowed into an empty string."""
+
+    def __init__(self, message: str, *, attempts: int = 0, cost_usd: float = 0.0):
+        super().__init__(message)
+        self.attempts = attempts
+        self.cost_usd = cost_usd
+
+
+@dataclass
+class Reply:
+    """One session: what came back, what it cost, and where the audit trail is."""
+
+    label: str
+    text: str
+    ok: bool
+    cost_usd: float = 0.0
+    wall_s: float = 0.0
+    attempts: int = 0
+    cached: bool = False
+    channel: str = ""
+    error: str = ""
+    audit: Path | None = None
+    workspace: Path | None = None
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+@dataclass
+class Proposer:
+    """Runs agentic sessions on one channel, with an audit trail and a cache.
+
+    Windows adaptation notes:
+        - `project` and `region` fields kept for API compatibility (unused on Windows).
+        - `env()` returns a minimal environment dict (no Google Cloud credentials).
+        - `call()` is stubbed: raises NotImplementedError until adapter integration.
+    """
+
+    spec: ChannelSpec
+    audit_dir: Path | None = None
+    attempts: int = 2
+    project: str = "windows-adaptation"  # Placeholder; unused on Windows
+    region: str = "us-central1"  # Placeholder; unused on Windows
+    _calls: list[Reply] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.spec.model.strip():
+            raise ValueError("Set HARNESS2_IMPROVER_MODEL before starting model sessions")
+
+    def env(self) -> dict[str, str]:
+        """Return environment for subprocess calls.
+
+        Windows adaptation: returns minimal env (no Google Cloud credentials).
+        Actual adapter integration will override this method.
+        """
+        e: dict[str, str] = {}
+        if self.spec.kind == "claude_cli":
+            e.update(
+                {
+                    "CLAUDE_CODE_USE_VERTEX": "1",
+                    "ANTHROPIC_VERTEX_PROJECT_ID": self.project,
+                    "CLOUD_ML_REGION": self.region,
+                    "ANTHROPIC_MODEL": self.spec.model,
+                }
+            )
+        else:
+            e.update(
+                {
+                    "GOOGLE_VERTEX_PROJECT": self.project,
+                    "GOOGLE_VERTEX_LOCATION": self.region,
+                    "VERTEXAI_LOCATION": self.region,
+                }
+            )
+        return e
+
+    def call(
+        self,
+        mission: str,
+        context_dir: Path | str | None,
+        label: str,
+        *,
+        system: str = "",
+        timeout: int | None = None,
+        max_attempts: int | None = None,
+        harvest: str | None = None,
+    ) -> Reply:
+        """Run one session. Raises ProposerError if no usable reply after `attempts`.
+
+        Windows adaptation: stubbed. Raises NotImplementedError until adapter integration.
+        Actual implementation will integrate with LM Studio / Ollama adapters.
+
+        `harvest` names a subpath of the session's working directory to copy out before that
+        directory is destroyed -- e.g. "context/harness", which is how an edited tree comes back.
+        """
+        raise NotImplementedError(
+            "Proposer.call() is stubbed on Windows. "
+            "Implement adapter integration before calling."
+        )
+
+    def _claude_cli(
+        self, cwd: Path, mission: str, system: str, wall: int
+    ) -> tuple[str, float, str]:
+        """Stubbed on Windows. Raises NotImplementedError."""
+        raise NotImplementedError("_claude_cli is stubbed on Windows")
+
+    def _opencode(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
+        """Stubbed on Windows. Raises NotImplementedError."""
+        raise NotImplementedError("_opencode is stubbed on Windows")
+
+    def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
+        """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""
+        src = tmp / sub
+        if not src.is_dir():
+            return None
+        dest = Path(self.audit_dir or tempfile.mkdtemp(prefix="harness2-harvest-"))
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)
+        if cache_key:
+            safe = f"{safe}.{cache_key}"
+        dest = dest / f"{safe}.workspace"
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(src, dest)
+        return dest
+
+    def _paths(self, label: str, cache_key: str = "") -> dict[str, Path] | None:
+        if not self.audit_dir:
+            return None
+        d = Path(self.audit_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)
+        if cache_key:
+            safe = f"{safe}.{cache_key}"
+        return {k: d / f"{safe}.{k}.md" for k in ("mission", "system", "response")} | {
+            "meta": d / f"{safe}.meta.json",
+            "workspace": d / f"{safe}.workspace",
+        }
+
+    def _cached(
+        self, label: str, cache_key: str = "", *, require_workspace: bool = False
+    ) -> Reply | None:
+        p = self._paths(label, cache_key)
+        if not p or not p["response"].is_file():
+            return None
+        if require_workspace and not p["workspace"].is_dir():
+            return None
+        txt = p["response"].read_text(encoding="utf-8", errors="replace")
+        if not txt.strip():
+            return None
+        return Reply(
+            label=label,
+            text=txt,
+            ok=True,
+            cost_usd=0.0,
+            cached=True,
+            channel=self.spec.kind,
+            audit=p["response"],
+            workspace=p["workspace"] if p["workspace"].is_dir() else None,
+        )
+
+    def _write_audit(self, r: Reply, mission: str, system: str, cache_key: str = "") -> None:
+        p = self._paths(r.label, cache_key)
+        if not p:
+            return
+        p["mission"].write_text(mission, encoding="utf-8")
+        if system:
+            p["system"].write_text(system, encoding="utf-8")
+        p["response"].write_text(r.text, encoding="utf-8")
+        p["meta"].write_text(
+            json.dumps(
+                {
+                    "label": r.label,
+                    "ok": r.ok,
+                    "channel": r.channel,
+                    "model": self.spec.model,
+                    "effort": self.spec.effort,
+                    "attempts": r.attempts,
+                    "wall_s": r.wall_s,
+                    "cost_usd": r.cost_usd,
+                    "error": r.error,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        r.audit = p["response"]
+
+
+def _drop_workspace(paths: dict[str, Path] | None) -> None:
+    """Remove a stale harvested workspace so a later cache read cannot serve it."""
+    if paths:
+        shutil.rmtree(paths["workspace"], ignore_errors=True)
+
+
+def _parse_json(stdout: str) -> dict:
+    """The claude CLI's one JSON object, tolerating banners and trailing noise around it.
+
+    Not for opencode stdout, which is a JSONL event stream: use `_opencode_stdout`.
+    """
+    s = (stdout or "").strip()
+    if not s:
+        return {}
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        for line in reversed(s.splitlines()):
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    return json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+        i, j = s.find("{"), s.rfind("}")
+        if 0 <= i < j:
+            try:
+                return json.loads(s[i : j + 1])
+            except json.JSONDecodeError:
+                pass
+    return {"result": s}
+
+
+_OC_BANNER = re.compile(
+    r"^(?:Performing one time database migration[^\n]*|sqlite-migration:[^\n]*"
+    r"|Database migration complete\.)[ \t]*$",
+    re.M,
+)
+
+
+def _strip_oc_banner(s: str) -> str:
+    """Drop the migration banner lines from OpenCode output. No-op when they are absent."""
+    return _OC_BANNER.sub("", s or "")
+
+
+def _opencode_stdout(stdout: str) -> tuple[str, str]:
+    """Fold `opencode run --format json` into (final assistant text, error text).
+
+    The stream is one raw event per line and assistant prose lives at part.text of a `text`
+    event. All text events are joined, so a trailing terminator event cannot swallow the
+    answer; `error` events become the error string. Plain-text stdout is returned as-is.
+    """
+    texts: list[str] = []
+    errors: list[str] = []
+    saw_json = False
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        saw_json = True
+        part = _obj(ev, "part")
+        ptype = part.get("type") or ev.get("type")
+        if ptype == "text":
+            t = part.get("text")
+            if isinstance(t, str) and t.strip():
+                texts.append(t)
+        elif ptype == "error":
+            e = ev.get("error")
+            if isinstance(e, dict):
+                msg = str(_obj(e, "data").get("message") or e.get("name") or "").strip()
+            else:
+                msg = str(e or "").strip()
+            if msg:
+                errors.append(msg)
+    if not saw_json:
+        return _strip_oc_banner(stdout).strip(), ""
+    return "\n\n".join(texts), "; ".join(errors)[-300:]
+
+
+def _opencode_cost(stdout: str) -> float:
+    """Sum `part.cost` over the step_finish events of an `opencode run --format json` stream."""
+    total = 0.0
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        part = _obj(ev, "part")
+        if (part.get("type") or ev.get("type")) in ("step-finish", "step_finish"):
+            c = part.get("cost")
+            if isinstance(c, (int, float)):
+                total += float(c)
+    return round(total, 6)
+
+
+def _call_fingerprint(label: str, mission: str, system: str, context_dir: Path | str | None) -> str:
+    """Content-address one call, including its evidence and its mode/task workspace path.
+
+    The resolved path is part of the key: the two modes can have byte-identical k=1 evidence
+    and must still be independent draws.
+    """
+    h = hashlib.sha256()
+    for value in (label, mission, system):
+        h.update(value.encode("utf-8", errors="replace"))
+        h.update(b"\0")
+    if context_dir:
+        root = Path(context_dir)
+        h.update(str(root.resolve()).encode("utf-8", errors="replace"))
+        h.update(b"\0")
+        if root.is_dir():
+            for p in sorted(root.rglob("*")):
+                if not p.is_file() or "__pycache__" in p.parts:
+                    continue
+                h.update(str(p.relative_to(root)).encode("utf-8", errors="replace"))
+                h.update(b"\0")
+                try:
+                    with p.open("rb") as fh:
+                        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                            h.update(chunk)
+                except OSError as exc:
+                    h.update(f"<unreadable:{type(exc).__name__}:{exc}>".encode())
+                h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
+__all__ = [
+    "SYSTEM_ARG_MAX",
+    "MAX_CONCURRENCY",
+    "_obj",
+    "ProposerError",
+    "Reply",
+    "Proposer",
+    "_drop_workspace",
+    "_parse_json",
+    "_strip_oc_banner",
+    "_opencode_stdout",
+    "_opencode_cost",
+    "_call_fingerprint",
+]

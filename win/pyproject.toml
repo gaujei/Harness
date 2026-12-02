@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harness2-windows"
+version = "0.1.0"
+description = "Harness² Windows Adaptation: Platform-specific modules for Windows development"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12,<3.14"
+authors = [
+    { name = "Harness² Windows Adaptation Contributors" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+]
+
+[project.scripts]
+harness2 = "harness2.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["harness2*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
