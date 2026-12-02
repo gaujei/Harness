@@ -1,54 +1,155 @@
-# Harness² macOS Adaptation
+# Harness² macOS 本機版
 
-This directory contains the macOS-specific adaptation of Harness², including:
+把 Harness²（遞迴式 agent harness 最佳化）移植到 macOS，改用本機模型執行：
 
-- **Platform detection and environment configuration**
-- **Local model management** (LM Studio / Ollama integration)
-- **macOS-specific file system operations**
-- **Native UI integration hooks** (Swift bridge, non-complete UI layer)
+- 模型服務：LM Studio 的 OpenAI 相容端點（預設 `http://127.0.0.1:1234/v1`）
+- 執行器：OpenCode（`opencode run`），在 macOS 沙盒（`sandbox-exec`）內執行，寫入範圍限制在工作目錄
+- 可執行的範圍：內建的 `demo` 任務（帳本加總），支援完整的 `run → judge → report` 流程
 
-## Quick Start
+上游的 `jb`、`wb`、`lab` 基準需要上游的 `dataset/` 目錄，本 repo 沒有附，macOS 不執行，見下方「已知限制」。
+
+## 需求
+
+- macOS（沙盒依賴 `/usr/bin/sandbox-exec`；在其他系統上，proposer 會拒絕執行，不會無沙盒地跑）
+- Python 3.12 或 3.13
+- [LM Studio](https://lmstudio.ai/)，已下載並載入一個模型
+- [OpenCode](https://opencode.ai/)（本專案以 v2.4.1 測試）
+
+## 安裝
 
 ```bash
-# Check current status
-harness2 status
-
-# Switch models (memory-constrained: one at a time)
-harness2 switch moe      # Qwen3.6 35B-A3B MLX (default, fast)
-harness2 switch 27b      # Qwen3.8 27B MLX (dense, slower)
-harness2 switch o64      # Qwen3.6 35B-MLX-64K (Ollama)
-
-# Unload all models
-harness2 unload
-
-# Check development environment
-harness2 check-env
+cd git/macOS
+python3.13 -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/pip install pytest        # 只有要跑測試時才需要
+.venv/bin/harness2 --help
 ```
 
-## Project Structure
+之後的指令都用 `.venv/bin/harness2`，或先 `source .venv/bin/activate`。
+
+## LM Studio 設定
+
+1. 在 LM Studio 下載模型，本專案測試過的是 `lmstudio-community/qwen3.6-35b-a3b-mlx`。
+2. 載入該模型。
+3. 開啟本機伺服器（Developer 頁籤 → Start Server），預設埠號 1234。
+4. 確認伺服器與模型可用：
+
+   ```bash
+   curl -s http://127.0.0.1:1234/v1/models
+   ```
+
+   回傳的 `data[].id` 必須包含你要用的模型 ID。proposer 在呼叫前會檢查這一點，找不到會直接報錯。
+
+若伺服器不在預設埠，設定 `HARNESS2_LOCAL_BASE_URL`（見下表）。
+
+## 快速開始
+
+先確認環境：
+
+```bash
+.venv/bin/harness2 check-env
+```
+
+跑內建的 demo（不需要模型，腳本化的 proposer）：
+
+```bash
+.venv/bin/harness2 demo --output runs/demo --k 2
+```
+
+跑完整的 sweep → 評分 → 報告：
+
+```bash
+OUT=runs/sweep
+.venv/bin/harness2 run    --bench demo --k 2 --modes parallel,sequential --output $OUT
+.venv/bin/harness2 judge  --bench demo --k 2 --modes parallel,sequential --output $OUT
+.venv/bin/harness2 judge  --bench demo --k 2 --modes parallel,sequential --bases --output $OUT
+.venv/bin/harness2 report --bench demo --k 2 --modes parallel,sequential --output $OUT
+```
+
+輸出位置：
+
+| 檔案 | 內容 |
+|------|------|
+| `$OUT/sweep.json` | sweep 的摘要（每個 domain、每個任務的狀態） |
+| `$OUT/runs/<ns>/<task>/summary.json` | 每個任務的 base、各模式的候選與選擇結果 |
+| `$OUT/runs/<ns>/judged.json` | 被選中的執行結果的評分 |
+| `$OUT/runs/<ns>/base_judged.json` | 參考執行的評分（`--bases`） |
+| `$OUT/report.txt` | 報告文字 |
+
+`--dry-run` 可以只預覽任務順序，不寫入任何檔案：
+
+```bash
+.venv/bin/harness2 run --bench demo --dry-run
+```
+
+## 指令
+
+| 指令 | 狀態 | 說明 |
+|------|------|------|
+| `demo` | 可用 | 本機帳本 demo，不需模型 |
+| `run` | 可用（僅 `--bench demo`） | 執行 sweep，寫入 `sweep.json` |
+| `judge` | 可用（僅 `--bench demo`） | 評分被選中的結果（或 `--bases` 評分參考結果） |
+| `report` | 可用（僅 `--bench demo`） | 輸出報告文字 |
+| `check-env` | 可用 | 檢查 macOS 版本、Homebrew、Xcode CLT、git |
+| `check` | 可用（僅 `--bench demo`） | 檢查 Python、opencode、`sandbox-exec`、LM Studio；若設定了模型，還檢查該模型是否可用。任一必要項目失敗時回傳 1 |
+| `setup` | 可用（僅 `demo`） | 同 `check` 的檢查，**不安裝任何東西**（demo 不需要安裝） |
+| `status` | 可用 | 環境檢查，以及 LM Studio 目前已載入的模型 |
+| `switch`、`unload` | 依賴 `llm` 輔助工具 | 不在本 repo 內 |
+| `bridge` | 未移植 | 僅保留介面，會印出說明並回傳 1 |
+| `setup jb\|lab\|wb`、`check --bench jb\|lab\|wb` | 上游專用 | 印出說明並回傳 2 |
+
+## 環境變數
+
+| 變數 | 預設 | 用途 |
+|------|------|------|
+| `HARNESS2_LOCAL_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio 端點 |
+| `HARNESS2_IMPROVER_MODEL` | （空） | proposer 使用的模型 ID，例如 `lmstudio-community/qwen3.6-35b-a3b-mlx` |
+| `HARNESS2_OPENCODE_BIN` | `opencode`（從 PATH 找） | OpenCode 執行檔路徑 |
+| `HARNESS2_LOCAL_MODEL_TIMEOUT` | `10` | 已定義於 `config.py`，目前沒有程式讀取它；實際逾時由各呼叫的 `timeout` 參數決定 |
+| `HARNESS2_RUNS_DIR` | `<repo>/runs` | 已定義於 `config.py`，目前沒有程式讀取它；`run`、`judge`、`report` 都用 `--output` 指定目錄 |
+
+## 測試
+
+```bash
+.venv/bin/pytest -q                 # 預設不跑 live 測試
+.venv/bin/pytest -q -m live         # 需要 LM Studio 在運作；沒有時會顯示 skipped
+```
+
+`live` 測試會呼叫真實的本機模型，測試 `Proposer.call()` 能否寫出檔案。
+
+## 本機模型的開發流程（給開發者）
+
+`scripts/run_local_task.py` 讓本機模型依計畫書的任務編號（例如 `PR-01`）修改程式碼。它以 OpenCode 執行，權限限制在 repo 內，禁止 shell，只允許編輯。測試由審查端執行，不由本機模型執行。詳見 `docs/開發計畫書.md` 與 `docs/接手計畫.md`。
+
+## 已知限制
+
+- **上游專用的基準**：`jb`、`wb`、`lab` 需要上游的 `dataset/` 目錄。這些模組仍可匯入，但不會執行。
+- **`switch`、`unload`** 依賴 `~/.local/bin/llm`，這個檔案不在本 repo 內。`status` 的模型列表直接向 LM Studio 查詢，不依賴它。
+- **沙盒只支援 macOS**：`sandbox-exec` 在其他系統不存在，proposer 會拒絕執行。
+- **Windows** 目錄 `git/win` 有自己的移植，本 README 只描述 macOS 版。
+
+## 專案結構
 
 ```
-macOS/
-├── harness2/          # Main package
-│   ├── __init__.py    # Package entry point
-│   ├── platform/      # Platform-specific modules
-│   │   ├── __init__.py      # macOS detection, env check
-│   │   └── model_manager.py # LM Studio / Ollama integration
-│   ├── cli/           # CLI commands
-│   │   └── __init__.py  # Main CLI entry point
-│   ├── core/          # Core module wrappers (WIP)
-│   └── substrate/     # Substrate adapters (WIP)
-├── tests/             # Test suite (WIP)
-├── pyproject.toml     # Package configuration
-└── README.md          # This file
+git/macOS/
+├── harness2/
+│   ├── cli/            # harness2 指令（demo、run、judge、report、check-env 等）
+│   ├── core/           # 核心：proposer、sandbox、schedule、selection、recursion、judge、report
+│   ├── platform/       # 平台相關：環境檢查、LM Studio 端點、model_manager
+│   ├── substrate/      # 執行器介面（OpenCode）
+│   ├── benchmarks/     # 上游基準的 adapter（jb、lab、wb 為上游專用）
+│   ├── demo.py         # 本機帳本 demo 的 adapter 與腳本化 proposer
+│   └── config.py       # 環境變數與路徑
+├── scripts/
+│   └── run_local_task.py   # 開發用：以本機模型執行計畫書中的任務
+├── tests/              # pytest 測試
+├── docs/
+│   ├── 開發計畫書.md   # 移植計畫與任務紀錄
+│   └── 接手計畫.md     # 接手指引
+├── pyproject.toml
+└── README.md
 ```
 
-## Requirements
+## 授權
 
-- macOS 12+ (Monterey or later)
-- Python 3.12 or 3.13
-- `llm` command at `~/.local/bin/llm`
-
-## License
-
-Apache-2.0 (same as upstream Harness²)
+Apache-2.0（與上游 Harness² 相同）。

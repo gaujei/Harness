@@ -44,20 +44,31 @@ _LOCAL = ("status", "switch", "unload", "check-env")
 
 def _cmd_status() -> int:
     from ..platform import check_development_environment
-    from ..platform.model_manager import get_status
 
     print("== environment ==")
     for key, value in check_development_environment().items():
         print(f"  {key}: {value}")
-    status = get_status()
-    print("== models ==")
-    if status.llm_path is None:
-        print("  `llm` helper not found (see docs); no model information available")
-        return 1
-    if not status.has_models:
-        print("  none loaded")
-    for m in status.lmstudio_models + status.ollama_models:
-        print(f"  [{m.provider}] {m.name}")
+    # LM Studio is asked directly: the `llm` helper's output disagrees with the server
+    # (it reported "none loaded" while a model was loaded), so it is no longer the source.
+    from ..platform import lmstudio
+    import harness2.config as config
+
+    print("== models (LM Studio) ==")
+    states = lmstudio.model_states(config.LOCAL_BASE_URL)
+    if states is None:
+        print(f"  no server at {config.LOCAL_BASE_URL} (start it in LM Studio)")
+    else:
+        loaded = [m for m, s in sorted(states.items()) if s == "loaded"]
+        print(f"  loaded: {', '.join(loaded) if loaded else 'none'}")
+        print(f"  known to LM Studio: {len(states)}")
+
+    from ..platform.model_manager import LLM_PATH
+
+    print("== `llm` helper (used only by switch and unload) ==")
+    if LLM_PATH.exists():
+        print(f"  found: {LLM_PATH}")
+    else:
+        print(f"  not found at {LLM_PATH}; switch and unload are unavailable")
     return 0
 
 
