@@ -2,9 +2,9 @@
 
 ### 計畫書：win 版 core 八個無測試模組補測試（WIN-TEST）
 
-**版本**: v0.2.0（開案稿，第 2 輪）
+**版本**: v0.2.1（獨立審查第 2 輪 PASS）
 **日期**: 2026-12-03
-**狀態**: 草稿。獨立審查第 1 輪 FAIL 已修（見附錄），待第 2 輪、待老闆核可。
+**狀態**: 獨立審查第 2 輪 PASS（2026-12-03）。待老闆核可後派工。
 **依據**: `win/docs/開發計畫書.md` 與 `macOS/docs/開發計畫書.md` §1.3、§2.1 都寫「`ledger`、`runmark`、`context`、`library`、`judge`、`selection`、`recursion`、`report` 無測試」。`win/tests/conftest.py` 已有 `sample_runmark`、`sample_ledger_entry`、`sample_judged_row`、`sample_summary`、`sample_selection_record`、`mock_substrate`、`make_bench_spec`、`tmp_library` 等夾具，但目前沒有任何測試用它們。
 
 ## 老闆原話
@@ -129,7 +129,7 @@
 | 5-1 | 正常 | `_anon_id(0,25,26,27)`；`assign_ids` 同輸入跑兩次、換 mode | `A`、`Z`、`AA`、`AB`；同輸入結果完全相同；換 mode 後映射可不同；映射的值恰為輸入 label 集合 | 測試 test_anon_ids_and_assign_ids_stable |
 | 5-2 | 正常 | `order_graded_first`；`selection_pool` 的 agg k=2、seq k=2、缺一個 label | 已評分者在前、相對順序不變、不丟棄；agg 回 `agg1,agg2`、seq 回 `c1,c2`，不含 base；缺的 label 略過 | 測試 test_order_and_pool_construction |
 | 5-3 | 正常 | `run_selection`，假 prop 回含 choice 區塊選 `A` 與 `<why>reason</why>` 的文字 | `ok=True`、`chosen_label==id_map["A"]`、`chosen_run_id` 正確、`why=="reason"`、`usd` 累加；`work_dir/selection/<mode><k>/selection.json` 存在且含 `chosen_run_dir` | 測試 test_run_selection_happy_path |
-| 5-4 | 異常 | 假 prop 回沒有 choice 區塊的文字；回不在 id_map 的 id；丟 `ProposerError`（帶 `cost_usd`） | 三種都不丟例外，`fallback=True`、`error` 有原因。選擇規則（`_fallback`）：池裡有 base 標籤就選字典序最小的 base（與 `pool_kind` 無關）；否則 `pool_kind="finals"` 選標籤字典序最小的（`agg1<agg10<agg2`）；ProposerError 的 `cost_usd` 併入 `usd` | 測試 test_run_selection_fallbacks |
+| 5-4 | 異常 | 假 prop 回沒有 choice 區塊的文字；回不在 id_map 的 id；丟 `ProposerError`（帶 `cost_usd`） | 三種都不丟例外，`fallback=True`、`error` 有原因。選擇規則（`_fallback`）：池裡有 base 標籤就選字典序最小的 base（與 `pool_kind` 無關）；否則 `pool_kind="finals"` 選標籤字典序最小的（`agg1<agg10<agg2`；這一支的測試池內**不放 base 標籤**，才驗得到字典序分支）；ProposerError 的 `cost_usd` 併入 `usd` | 測試 test_run_selection_fallbacks |
 | 5-5 | 特徵 | 同 5-4 的任一 fallback 成功案例，再交給 `judge_selections` | **現況：fallback 成功後 `ok` 仍為 False**（只有 try 內成功才設 True），因此 `judge_selections` 會把它當「selection did not complete successfully」略過、不評分。釘住 `ok is False` 與被略過；卡片標註是否為預期設計，請老闆判斷（與上游一致，不是 win 獨有） | 測試 test_run_selection_fallback_ok_false_and_not_judged |
 | 5-6 | 異常 | `mixed` 模式但池中沒有 base 且選擇失敗 | 回 `ok=False`，`error` 含 `no delivered base artifact` | 測試 test_run_selection_no_base_no_fallback |
 | 5-7 | 異常 | 所有候選都沒有產出 artifact（空池） | 回 `error=="no candidate produced an artifact"`，不呼叫 prop | 測試 test_run_selection_empty_pool |
@@ -155,8 +155,8 @@
 | 6-6 | 正常 | `_roll_many` 4 個 item，`width=4` 與 `width=1` | 兩種寬度的結果字典相同；ledger 的 rollout label 順序都等於輸入順序（併發也一樣） | 測試 test_roll_many_ledger_order_stable |
 | 6-7 | 邊界 | `_roll_many` 空 items；`width=0` | 空 items 回 `{}`；`width=0` 視為 1，不丟例外 | 測試 test_roll_many_empty_and_zero_width |
 | 6-8 | 正常 | `_record_sessions` 兩個 stage（一個 cached、attempts=2） | ledger 的 session label 順序同 stage 順序，`attempts`、`cached` 被帶入 | 測試 test_record_sessions_order |
-| 6-9 | 異常 | `run_mode("agg"…)`、`run_mode("seq"…)`、`run_mode("zzz"…)` | 前兩者分派到 `run_parallel`／`run_sequential`（monkeypatch 記錄呼叫）；未知 mode 丟明確錯誤，不靜默（先讀 `run_mode` 現況再定斷言） | 測試 test_run_mode_dispatch |
-| 6-10 | 攻擊 | `_roll` 的 `label` 為含反斜線的 `..\x`（僅 Windows）與 `../x`，且 `tree` 非 None | 斷言應有行為「`work_dir/harnesses/` 之外沒有任何新檔」。注意：label 是內部產生（`inv1`、`agg1`），**不是外部輸入，屬「加固期望」而非回歸**，卡片要標註；反斜線版 xfail strict（DEFECT）＋ skipif 非 win32；斜線版先實測再定是否 xfail | 測試 test_roll_label_cannot_escape_workdir（DEFECT，加固） |
+| 6-9 | 異常 | `run_mode("agg"…)`、`run_mode("seq"…)`、`run_mode("zzz"…)` | 前兩者分派到 `run_parallel`／`run_sequential`（monkeypatch 記錄呼叫）；未知 mode 丟 `ValueError`（recursion.py 的 `run_mode` 現況，直接釘住） | 測試 test_run_mode_dispatch |
+| 6-10 | 攻擊 | `_roll` 的 `label` 為含反斜線的 `..\x`（僅 Windows）與 `../x`，且 `tree` 非 None | 斷言應有行為「`work_dir/harnesses/` 之外沒有任何新檔」。注意：label 是內部產生（`inv1`、`agg1`），**不是外部輸入，屬「加固期望」而非回歸**，卡片要標註；反斜線版 xfail strict（DEFECT）＋ skipif 非 win32；斜線版 `../x` 在所有作業系統都會落到 `work_dir/x`（`work_dir/harnesses/../x`），直接 xfail strict（DEFECT），不需 skipif | 測試 test_roll_label_cannot_escape_workdir（DEFECT，加固） |
 
 ### 任務 7：run_parallel 端到端（假 adapter、假 Proposer）
 - 做什麼：新增 `tests/test_core_recursion_parallel.py`，用假 adapter、假 `Proposer`、`mock_substrate`，跑 `run_parallel` 的完整流程（INV＋DOM 候選、k 個獨立 composition、rollouts、ledger）。
@@ -171,7 +171,7 @@
 | 7-3 | 異常 | 假 prop 對 INV 的某個 session 丟 `ProposerError` | 該 stage `fell_back=True`、tree 用 base；整體仍有 finals、ledger 恆等式仍成立；`ModeResult.fell_back` 列出該 label | 測試 test_parallel_stage_error_falls_back |
 | 7-4 | 異常 | 假 adapter 的 `execute` 對某 final 的 rollout 丟例外 | 該 rollout `ok=False` 被記錄；`run_parallel` 不丟例外；ledger 仍記滿 R | 測試 test_parallel_rollout_failure_recorded |
 | 7-5 | 異常 | 假 prop 回的 tree 驗證失敗（保留名稱 script） | 該 stage 退回 base，`error` 有原因，不把壞 tree 寫進結果 | 測試 test_parallel_invalid_tree_rejected |
-| 7-6 | 攻擊 | 假 prop 的 INV 編輯含 grader marker（分別放在檔名與檔案內文各一次） | (a) 一般測試：該 stage 本身退回 base、`fell_back=True`、不把含 marker 的 tree 當結果。(b) **現況（讀程式確認，須先實測）：該 stage 的 `error` 用 `{m!r}` 原文夾帶 marker，經 `decisions={label: stage.notes or stage.error}` 寫進後續 composition 的證據目錄，被 `assert_no_grader_verdicts` 擋下，後續 composition 全部變成 `could not build evidence`**。斷言應有行為「壞提案只讓自己退回，後續 composition 不受影響」，xfail strict（DEFECT） | 測試 test_parallel_grader_marker_stage_falls_back 與 test_parallel_grader_marker_does_not_poison_followups（DEFECT） |
+| 7-6 | 攻擊 | 假 prop 的 INV 編輯含 grader marker（分別放在檔名與檔案內文各一次）（檔名那一次的路徑必須落在可編輯面內，例如 `skills/deterministic_eval_summary/SKILL.md`，以假 surface 的 skill_dir 為準；放在根目錄會先被 `read_tree` 當成「off the editable surface」拒絕，走另一條錯誤路徑，不是在測 grader-marker 檢查） | (a) 一般測試：該 stage 本身退回 base、`fell_back=True`、不把含 marker 的 tree 當結果。(b) **現況（讀程式確認，須先實測）：該 stage 的 `error` 用 `{m!r}` 原文夾帶 marker，經 `decisions={label: stage.notes or stage.error}` 寫進後續 composition 的證據目錄，被 `assert_no_grader_verdicts` 擋下，後續 composition 全部變成 `could not build evidence`**。斷言應有行為「壞提案只讓自己退回，後續 composition 不受影響」，xfail strict（DEFECT） | 測試 test_parallel_grader_marker_stage_falls_back 與 test_parallel_grader_marker_does_not_poison_followups（DEFECT） |
 | 7-7 | 正常 | 呼叫兩次，第二次沿用快取（假 prop 回 `Reply(cached=True, cost_usd=0)`） | 第二次 `Stage.cached=True`、`Stage.usd` 等於假 Reply 的 cost（本列用 0；程式不會自行歸零）；ledger 仍符合恆等式 | 測試 test_parallel_cached_sessions_counted |
 | 7-8 | 邊界 | `propose_workers=1`、`rollout_workers=1` 與預設 4 | 兩者的 finals 與 ledger label 順序相同 | 測試 test_parallel_width_independent_result |
 | 7-9 | 特徵 | k=0 | **現況（須先實測）：`ThreadPoolExecutor(max_workers=0)` 丟 `ValueError`**。釘住現況（`pytest.raises(ValueError)`），卡片標註為「無效輸入的現況行為」，不算缺陷 | 測試 test_parallel_k_zero_current_behavior |
@@ -189,7 +189,7 @@
 | 8-3 | 正常 | k=2，記錄每個 session 收到的 context | c2 的 session 看見 c1 的結果（decisions 或 pool 內有 c1），c1 的 session 看不到 c2 | 測試 test_sequential_each_step_sees_previous |
 | 8-4 | 異常 | 第 2 步的 session 丟 `ProposerError`；測試要先讓 c1 的 tree 與 base 不同 | 該 stage 的 tree 等於 **c1 的 tree 且不等於 base**（退回上一步，不是 base）；後續步驟照常；`fell_back` 列出；ledger 恆等式成立 | 測試 test_sequential_stage_error_falls_back_to_previous |
 | 8-5 | 異常 | 某步 rollout 的 adapter.execute 丟例外 | 記錄在該 rollout（`ok=False`），不丟例外；後續步驟仍執行；rollout 失敗不會設 `execution_failed`，所以 `ModeResult.ok` 仍為 True | 測試 test_sequential_rollout_failure_recorded |
-| 8-6 | 攻擊 | 假 prop 的編輯含 grader marker（檔名與內文各一次）、或保留名稱 script | (a) 一般測試：該 stage 退回、含 marker 的 tree 不成為結果。(b) 與 7-6(b) 相同機制，須先實測；若同樣讓後續步驟的證據建不起來，則為同一缺陷，寫 xfail strict（DEFECT），卡片與 7-6 併列 | 測試 test_sequential_bad_edit_stage_falls_back 與 test_sequential_grader_marker_does_not_poison_followups（DEFECT） |
+| 8-6 | 攻擊 | 假 prop 的編輯含 grader marker（檔名與內文各一次）、或保留名稱 script（檔名那一次的路徑必須落在可編輯面內，例如 `skills/deterministic_eval_summary/SKILL.md`，以假 surface 的 skill_dir 為準；放在根目錄會先被 `read_tree` 當成「off the editable surface」拒絕，走另一條錯誤路徑，不是在測 grader-marker 檢查） | (a) 一般測試：該 stage 退回、含 marker 的 tree 不成為結果。(b) 與 7-6(b) 相同機制，須先實測；若同樣讓後續步驟的證據建不起來，則為同一缺陷，寫 xfail strict（DEFECT），卡片與 7-6 併列 | 測試 test_sequential_bad_edit_stage_falls_back 與 test_sequential_grader_marker_does_not_poison_followups（DEFECT） |
 | 8-7 | 邊界 | k=0，`base=[]` | 不丟例外，`finals==[]`，`ok is False` | 測試 test_sequential_k_zero_empty_base |
 | 8-8 | 異常 | k=0，但 `base` 非空 | 因 `assert_identity` 要求 R=0、P=0，丟 `BudgetError`（先實測；釘住現況） | 測試 test_sequential_k_zero_nonempty_base_budget_error |
 
@@ -228,3 +228,4 @@
 - 第 1 輪（2026-12-03，獨立實例）：FAIL。必改 4 項：6-6／7-6 的預期與實際行為不符（壞提案的 error 夾帶 marker，污染後續階段的證據，會讓後續 composition 全部 `could not build evidence`）；3-14 的 marker 半邊預期有誤（內文含 marker 時檔案已被複製、dest 未清理）；7-7（k=0）缺 base 前提；4-8 的選擇文字預期含糊。建議：任務 3 拆成 library 與 context；任務 1、2 補列數理由；5-10 標「加固期望」；6-7、7-4、7-5 文字修正；3-6 分開參數化並加 skipif。
 - 整合窗已實測確認：`is_complete`／`why_not` 遇 `[1]`、`"x"`、`123` 都丟 `AttributeError`；`render` 在 k=1 的 `agg`＋`foo` 丟 `KeyError: 'seq'`；`add` 的 task_id 含反斜線 `..\evil` 逃出 `harnesses/`、`../evil` 安全；選擇文字正則吃掉前後空白、小寫 `a` 與 `../x` 走 fallback。
 - v0.2.0：全部已改，任務 1～8，審核標準共 84 列。
+- 第 2 輪（2026-12-03，同一獨立實例）：PASS，無必改。建議 4 項已納入 v0.2.1：6-10 斜線版直接 xfail；7-6、8-6 檔名 marker 須在可編輯面內；6-9 直接寫 ValueError；5-4 finals 分支池內不放 base。
