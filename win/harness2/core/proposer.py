@@ -18,7 +18,7 @@ Windows adaptation notes:
     - Fully ported from upstream (Google LLC).
     - `ChannelSpec` imported from `spec.py` (CORE-SPEC-01).
     - Google Cloud Vertex API calls replaced with Windows-compatible stubs.
-    - `Proposer.call()` stubbed: returns placeholder Reply until adapter integration.
+    - `Proposer.call()` runs the upstream main loop; backends are `_claude_cli` and `_opencode`.
     - Helper functions (_parse_json, _opencode_stdout, _call_fingerprint) fully ported.
 
 OpenCode reads output/answer.md or the final message; the Claude CLI reads the
@@ -28,30 +28,69 @@ final message. Prompts use stdin, and empty replies raise an error.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .spec import ChannelSpec
 
 SYSTEM_ARG_MAX = 120_000
+_CLI_SYSTEM_HINT = "Follow the SYSTEM INSTRUCTIONS block at the top of the message."
 
-# Windows adaptation: concurrency control (no external config dependency)
-MAX_CONCURRENCY = 4  # Default; can be overridden via environment variable
-try:
-    _max = int(__import__("os").environ.get("HARNESS2_PROPOSER_CONCURRENCY", str(MAX_CONCURRENCY)))
-    MAX_CONCURRENCY = _max if _max > 0 else 4
-except (ValueError, OSError):
-    pass
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name) or default)
+    except ValueError:
+        return default
 
+
+MAX_CONCURRENCY = _env_int("HARNESS2_PROPOSER_CONCURRENCY", 2)  # upstream default: 2
 _SEM = threading.BoundedSemaphore(MAX_CONCURRENCY) if MAX_CONCURRENCY > 0 else None
+
+# Secrets scrubbed from the child environment (upstream config.SCRUB_ENV, minus GitHub tokens,
+# which must survive). Patterns catch the rest of the *_API_KEY and *_SECRET* family.
+# `*_TOKEN` is deliberately NOT a pattern: only the named provider tokens are dropped.
+_SCRUB_NAMES = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_GENERATIVE_AI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SESSION_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "SLACK_BOT_TOKEN",
+        "SLACK_WEBHOOK_URL",
+        "JIRA_API_TOKEN",
+        "HARNESS2_BRIDGE_KEY",
+        "ANTHROPIC_BEDROCK_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
+    }
+)
+_SCRUB_PATTERNS = ("*_API_KEY", "*_SECRET*")
+
+# The provider credentials an OpenCode `provider/...` model needs; claude_cli gets none.
+_PROVIDER_KEYS = {
+    "openai": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+    "google": ("GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY"),
+    "amazon-bedrock": ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK"),
+}
+_ALL_PROVIDER_KEYS = frozenset(k for keys in _PROVIDER_KEYS.values() for k in keys)
 
 
 def _obj(d: dict, key: str) -> dict:
@@ -96,37 +135,49 @@ class Proposer:
     Windows adaptation notes:
         - `project` and `region` fields kept for API compatibility (unused on Windows).
         - `env()` returns a minimal environment dict (no Google Cloud credentials).
-        - `call()` is stubbed: raises NotImplementedError until adapter integration.
+        - `call()` runs the upstream main loop; backends are `_claude_cli` and `_opencode`.
     """
 
     spec: ChannelSpec
     audit_dir: Path | None = None
     attempts: int = 2
-    project: str = "windows-adaptation"  # Placeholder; unused on Windows
-    region: str = "us-central1"  # Placeholder; unused on Windows
+    project: str = field(default_factory=lambda: os.environ.get("HARNESS2_VERTEX_PROJECT", ""))
+    region: str = "us-central1"
     _calls: list[Reply] = field(default_factory=list)
+    # Injected so tests never really wait between retries (upstream calls time.sleep directly).
+    _sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.spec.model.strip():
             raise ValueError("Set HARNESS2_IMPROVER_MODEL before starting model sessions")
 
     def env(self) -> dict[str, str]:
-        """Return environment for subprocess calls.
+        """Child-process environment: a copy of os.environ with secrets removed.
 
-        Windows adaptation: returns minimal env (no Google Cloud credentials).
-        Actual adapter integration will override this method.
+        claude_cli keeps no provider credential; other kinds keep only the credentials their
+        own model needs. Vertex variables are added only when HARNESS2_VERTEX_PROJECT is set.
         """
-        e: dict[str, str] = {}
         if self.spec.kind == "claude_cli":
-            e.update(
-                {
-                    "CLAUDE_CODE_USE_VERTEX": "1",
-                    "ANTHROPIC_VERTEX_PROJECT_ID": self.project,
-                    "CLOUD_ML_REGION": self.region,
-                    "ANTHROPIC_MODEL": self.spec.model,
-                }
-            )
+            keep: frozenset[str] = frozenset()
         else:
+            keep = frozenset(_PROVIDER_KEYS.get(self.spec.model.split("/", 1)[0], ()))
+        drop = set(_SCRUB_NAMES) | _ALL_PROVIDER_KEYS
+        e = dict(os.environ)
+        for k in list(e):
+            if k.upper() in drop or any(fnmatch.fnmatchcase(k.upper(), p) for p in _SCRUB_PATTERNS):
+                if k not in keep:
+                    del e[k]
+        if self.spec.kind == "claude_cli":
+            e["ANTHROPIC_MODEL"] = self.spec.model
+            if self.project:
+                e.update(
+                    {
+                        "CLAUDE_CODE_USE_VERTEX": "1",
+                        "ANTHROPIC_VERTEX_PROJECT_ID": self.project,
+                        "CLOUD_ML_REGION": self.region,
+                    }
+                )
+        elif self.project:
             e.update(
                 {
                     "GOOGLE_VERTEX_PROJECT": self.project,
@@ -149,26 +200,199 @@ class Proposer:
     ) -> Reply:
         """Run one session. Raises ProposerError if no usable reply after `attempts`.
 
-        Windows adaptation: stubbed. Raises NotImplementedError until adapter integration.
-        Actual implementation will integrate with LM Studio / Ollama adapters.
-
         `harvest` names a subpath of the session's working directory to copy out before that
         directory is destroyed -- e.g. "context/harness", which is how an edited tree comes back.
         """
-        raise NotImplementedError(
-            "Proposer.call() is stubbed on Windows. "
-            "Implement adapter integration before calling."
+
+        cache_key = _call_fingerprint(label, mission, system, context_dir)
+        cached = self._cached(label, cache_key, require_workspace=bool(harvest))
+        if cached is not None:
+            self._calls.append(cached)
+            return cached
+
+        wall = int(timeout or self.spec.timeout)
+        tries = max(1, int(self.attempts if max_attempts is None else max_attempts))
+        last = ""
+        spent_usd = 0.0
+        t0 = time.time()
+        for attempt in range(1, tries + 1):
+            if attempt > 1:
+                self._sleep(10 * (attempt - 1))
+            tmp = Path(tempfile.mkdtemp(prefix="harness2-prop-"))
+            try:
+                if context_dir and Path(context_dir).is_dir():
+                    shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
+                with _SEM if _SEM is not None else contextlib.nullcontext():
+                    text, cost, err = (
+                        self._claude_cli if self.spec.kind == "claude_cli" else self._opencode
+                    )(tmp, mission, system, wall)
+                spent_usd += cost
+                if not text.strip():
+                    last = err or "empty reply"
+                    continue
+                r = Reply(
+                    label=label,
+                    text=text,
+                    ok=True,
+                    cost_usd=spent_usd,
+                    wall_s=round(time.time() - t0, 1),
+                    attempts=attempt,
+                    channel=self.spec.kind,
+                )
+                if harvest:
+                    r.workspace = self._harvest(tmp, harvest, label, cache_key)
+                    if r.workspace is None:
+                        _drop_workspace(self._paths(label, cache_key))
+                self._write_audit(r, mission, system, cache_key)
+                self._calls.append(r)
+                return r
+            except subprocess.TimeoutExpired:
+                last = f"timeout after {wall}s"
+            except Exception as exc:
+                last = f"{type(exc).__name__}: {exc}"
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+        r = Reply(
+            label=label,
+            text="",
+            ok=False,
+            wall_s=round(time.time() - t0, 1),
+            attempts=tries,
+            channel=self.spec.kind,
+            error=last,
+            cost_usd=spent_usd,
+        )
+        self._calls.append(r)
+        self._write_audit(r, mission, system, cache_key)
+        raise ProposerError(
+            f"[{label}] {self.spec.kind}/{self.spec.model}: {last}",
+            attempts=tries,
+            cost_usd=spent_usd,
         )
 
     def _claude_cli(
         self, cwd: Path, mission: str, system: str, wall: int
     ) -> tuple[str, float, str]:
-        """Stubbed on Windows. Raises NotImplementedError."""
-        raise NotImplementedError("_claude_cli is stubbed on Windows")
+        """Run `claude -p --output-format json` once. Returns (text, cost_usd, err).
+
+        Raises subprocess.TimeoutExpired when the wall clock runs out (call() handles it).
+        """
+        cli = shutil.which("claude") or "claude"
+        cmd = [cli, "-p", "--output-format", "json", "--effort", self.spec.effort]
+        if self.spec.skip_permissions:
+            cmd.insert(1, "--dangerously-skip-permissions")
+        # A .cmd/.bat shim runs through cmd.exe, which reads & % " in argv: system goes to stdin.
+        via_shim = cli.lower().endswith((".cmd", ".bat"))
+        stdin = mission
+        if system:
+            if via_shim or len(system) > SYSTEM_ARG_MAX:
+                stdin = f"# SYSTEM INSTRUCTIONS\n\n{system}\n\n# END\n\n{mission}"
+                cmd += ["--append-system-prompt", _CLI_SYSTEM_HINT]
+            else:
+                cmd += ["--append-system-prompt", system]
+        p = subprocess.run(
+            cmd,
+            input=stdin,
+            cwd=cwd,
+            env=self.env(),
+            text=True,
+            encoding="utf-8",
+            errors="replace",  # cmd.exe may print its own messages in a local code page
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=wall,
+        )
+        stdout = (p.stdout or "").strip()
+        payload = _parse_json(stdout)
+        # _parse_json falls back to {"result": raw} when stdout is not JSON; that is not a reply.
+        is_json = payload.get("result") != stdout
+        text = str(payload.get("result") or payload.get("text") or "")
+        if p.returncode != 0 and not is_json:
+            text = ""
+        err = ""
+        if payload.get("is_error") or payload.get("subtype") not in (None, "success"):
+            err = f"CLI error: {payload.get('subtype')} {text[:200]}"
+            text = ""
+        elif p.returncode != 0 and not text.strip():
+            err = f"rc={p.returncode}: {(p.stderr or '')[-300:]}"
+        return text, float(payload.get("total_cost_usd") or 0.0), err
 
     def _opencode(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
-        """Stubbed on Windows. Raises NotImplementedError."""
-        raise NotImplementedError("_opencode is stubbed on Windows")
+        """Run `bun run ... src/index.ts run` once. Returns (text, cost_usd, err).
+
+        Raises FileNotFoundError when bun or the OpenCode checkout is missing (call() records it).
+        Raises subprocess.TimeoutExpired when the wall clock runs out (call() handles it).
+        """
+        cwd = Path(cwd)
+        bun = _bun_path()
+        oc = _opencode_dir()
+        (cwd / "MISSION.md").write_text(
+            (f"{system}\n\n---\n\n" if system else "") + mission, encoding="utf-8"
+        )
+        out = cwd / "output"
+        out.mkdir(exist_ok=True)
+        (cwd / "opencode.json").write_text(
+            json.dumps({"agent": {"build": {"steps": self.spec.steps}}}), encoding="utf-8"
+        )
+        prompt = (
+            "Read MISSION.md first. Do what it asks. Reply with the requested output as "
+            "your final message AND save it verbatim to output/answer.md."
+        )
+
+        env = self.env()
+        # as_posix(): a Windows backslash inside this JSON would be read as an escape.
+        posix = cwd.as_posix()
+        env["OPENCODE_PERMISSION"] = json.dumps(
+            {"external_directory": {"*": "deny", posix: "allow", f"{posix}/**": "allow"}}
+        )
+        env["XDG_DATA_HOME"] = str(cwd / ".ocdata")
+        env["XDG_STATE_HOME"] = str(cwd / ".ocstate")
+
+        cmd = [
+            str(bun),
+            "run",
+            "--cwd",
+            str(oc / "packages" / "opencode"),
+            "--conditions=browser",
+            "src/index.ts",
+            "run",
+            prompt,
+            "--dir",
+            str(cwd),
+            "--model",
+            self.spec.model,
+            "--format",
+            "json",
+        ]
+        if self.spec.effort:
+            cmd += ["--variant", self.spec.effort]
+        p = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,  # never let bun wait on an inherited console
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=wall,
+        )
+        stdout = p.stdout or ""
+        cost = _opencode_cost(stdout)
+        text, err = _opencode_stdout(stdout)
+        if err:
+            return "", cost, err
+        ans = out / "answer.md"
+        if ans.is_file():
+            saved = ans.read_text(encoding="utf-8", errors="replace")
+            if saved.strip():
+                return saved, cost, ""
+        if text.strip():
+            return text, cost, ""
+        tail = _strip_oc_banner(p.stderr or "").strip()[-300:]
+        return "", cost, f"rc={p.returncode}: {tail or 'empty reply'}"
 
     def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
         """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""
@@ -239,6 +463,7 @@ class Proposer:
                     "wall_s": r.wall_s,
                     "cost_usd": r.cost_usd,
                     "error": r.error,
+                    "skip_permissions": self.spec.skip_permissions,
                 },
                 indent=2,
             ),
@@ -251,6 +476,38 @@ def _drop_workspace(paths: dict[str, Path] | None) -> None:
     """Remove a stale harvested workspace so a later cache read cannot serve it."""
     if paths:
         shutil.rmtree(paths["workspace"], ignore_errors=True)
+
+
+def _bun_path() -> Path:
+    """The bun executable: HARNESS2_BUN_PATH if it names a file, else `bun` on PATH.
+
+    Read at call time (not import time) so a changed environment is seen. Raises
+    FileNotFoundError naming HARNESS2_BUN_PATH when neither exists.
+    """
+    env_path = (os.environ.get("HARNESS2_BUN_PATH") or "").strip()
+    if env_path and Path(env_path).is_file():
+        return Path(env_path)
+    found = shutil.which("bun")
+    if found and Path(found).is_file():
+        return Path(found)
+    raise FileNotFoundError(
+        f"bun not found: HARNESS2_BUN_PATH={env_path or '(unset)'} is not a file and `bun` "
+        "is not on PATH; install bun or set HARNESS2_BUN_PATH to the bun executable"
+    )
+
+
+def _opencode_dir() -> Path:
+    """The OpenCode checkout to run through bun: HARNESS2_OPENCODE_DIR (default ~/workspaces/opencode).
+
+    Raises FileNotFoundError naming the path and HARNESS2_OPENCODE_DIR when src/index.ts is absent.
+    """
+    oc = Path(os.environ.get("HARNESS2_OPENCODE_DIR") or str(Path.home() / "workspaces" / "opencode"))
+    if not (oc / "packages" / "opencode" / "src" / "index.ts").is_file():
+        raise FileNotFoundError(
+            f"no OpenCode checkout at {oc}: packages/opencode/src/index.ts is missing; "
+            "point HARNESS2_OPENCODE_DIR at an OpenCode checkout"
+        )
+    return oc
 
 
 def _parse_json(stdout: str) -> dict:

@@ -4,7 +4,7 @@
 
 **版本**: v0.2.0（開案稿，第 2 輪）
 **日期**: 2026-12-03
-**狀態**: 獨立審查第 2 輪 PASS（2026-12-03）。老闆 2026-12-03 決定 skip_permissions **預設關**（「預設關」）。可派工。計畫通過不代表程式已實作或功能已放行。
+**狀態**: 任務 1～4 完工（2026-12-03）。計畫書審查第 2 輪 PASS；程式審查（獨立實例 Sonnet）第 1 輪 FAIL（scrub 清單少六名）→ 任務 1 第 2 輪修正 → 第 2 輪 PASS；合回 develop。任務 5 實機冒煙待老闆同意。老闆決定 skip_permissions **預設關**。計畫通過不代表程式已實作或功能已放行。
 **依據**: `win/docs/開發計畫書.md` §1.3「`Proposer.call()` 仍是 stub…端到端流程目前無法執行」；上游 `harness2C++/core/proposer.py`（唯讀，commit 6868817）。
 
 ## 老闆原話
@@ -175,3 +175,11 @@ Windows 特別點：`claude` 在 PATH 是 `claude.cmd`，`shutil.which("claude")
 ## 附錄：審查紀錄
 - 第 1 輪（2026-12-03，獨立實例）：FAIL。必改：env() 改複製 os.environ 刪祕密、不強制 Vertex（補 1-9、1-10）；Windows `.cmd` 下 system 走 stdin（補 3-10）；任務 5 補 .gitignore。建議：BUN 環境變數沿用 `HARNESS2_BUN_PATH`、meta 加 skip_permissions、守門測試取代 grep。→ v0.2.0 全部已改，另加 1-11。
 - 第 2 輪（2026-12-03，同一獨立實例）：PASS，無必改。建議已納入：1-11 黑名單改明確清單＋pattern 限縮；3-6 註明用非 .cmd 假 cli。
+
+## 附錄：程式審查與完工紀錄
+- 任務 1（luna，3f014e1）、任務 2（6ab7e28）、任務 3（3480fdf）、任務 4（6cac0aa）：整合窗機器驗收各自通過（測試 176→185→195→203）。
+- 程式審查第 1 輪（獨立實例 Sonnet，2026-12-03）：FAIL，必改 1 項：任務 1 的 `_SCRUB_NAMES` 少上游六名（SLACK_BOT_TOKEN、SLACK_WEBHOOK_URL、JIRA_API_TOKEN、HARNESS2_BRIDGE_KEY、ANTHROPIC_BEDROCK_BASE_URL、CLAUDE_CODE_USE_BEDROCK）。
+- 任務 1 第 2 輪（luna，6091110）：補六名、補 2 測試、清過時說明與兩個未用常數；204 測試。程式審查第 2 輪：PASS，無必改。
+- 已知且不擋（交老闆知情）：`GH_TOKEN` 上游會刪、win 版目前與 `GITHUB_TOKEN` 同樣保留，待老闆決定；非內建 provider 的 `*_API_KEY`（OpenRouter 等）會被刪；守門夾具只擋 PATH 查詢；skip 預設關，`claude -p` 不能自行寫檔，需要的呼叫方自行設 `skip_permissions=True`；lint 無工具。
+- 未做：任務 5 實機冒煙（會呼叫真 claude、可能計費，等老闆同意）。
+

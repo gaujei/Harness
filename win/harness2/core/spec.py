@@ -78,6 +78,8 @@ class ChannelSpec:
     effort: str = "high"
     steps: int = 120
     timeout: int = 3600
+    # claude_cli only: add --dangerously-skip-permissions. Off by default (boss decision 2026-12-03).
+    skip_permissions: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in CHANNELS:
