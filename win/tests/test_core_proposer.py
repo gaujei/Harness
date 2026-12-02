@@ -21,11 +21,32 @@ Windows adaptation notes:
 
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from harness2.core.proposer import Proposer, ProposerError, Reply
+from harness2.core.proposer import Proposer, ProposerError, Reply, _call_fingerprint
+
+
+@pytest.fixture(autouse=True)
+def test_guard_no_real_cli(monkeypatch):
+    """Tests never run a real claude/bun/opencode: those names resolve to fake paths."""
+    real_which = shutil.which
+    fake = {
+        "claude": "/nonexistent/fake/claude",
+        "bun": "/nonexistent/fake/bun",
+        "opencode": "/nonexistent/fake/opencode",
+    }
+
+    def which(name, *args, **kwargs):
+        if name in fake:
+            return fake[name]
+        return real_which(name, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", which)
 
 
 class TestProposerError:
@@ -79,11 +100,6 @@ class TestProposer:
     def test_env_differs_by_channel(self):
         assert "ANTHROPIC_MODEL" in Proposer(_spec(kind="claude_cli")).env()
         assert "ANTHROPIC_MODEL" not in Proposer(_spec()).env()
-
-    def test_proposer_call_raises_not_implemented(self, tmp_path):
-        """call() is a stub on this port until adapter integration lands."""
-        with pytest.raises(NotImplementedError):
-            Proposer(_spec()).call("test mission", tmp_path, "label")
 
 
 class TestHelperFunctions:
@@ -231,3 +247,150 @@ class TestHelpersAndEnv:
 
 
 import pytest
+
+
+class _Fake:
+    """Stands in for `_claude_cli`: returns scripted (text, cost, err) or raises a scripted error.
+
+    The last step repeats once the list runs out. `on_call` runs with the session cwd first.
+    """
+
+    def __init__(self, *steps, on_call=None):
+        self.steps = list(steps)
+        self.on_call = on_call
+        self.calls: list[dict] = []
+
+    def __call__(self, cwd, mission, system, wall):
+        self.calls.append({"cwd": Path(cwd), "mission": mission, "system": system, "wall": wall})
+        if self.on_call:
+            self.on_call(Path(cwd))
+        step = self.steps[min(len(self.calls), len(self.steps)) - 1]
+        if isinstance(step, BaseException):
+            raise step
+        return step
+
+
+def _make(monkeypatch, fake, *, sleeps=None, **kwargs):
+    """A claude_cli Proposer whose backend is `fake` and whose sleep is recorded, not real."""
+    sleep = sleeps.append if sleeps is not None else (lambda _s: None)
+    p = Proposer(_spec(kind="claude_cli"), _sleep=sleep, **kwargs)
+    monkeypatch.setattr(p, "_claude_cli", fake)
+    return p
+
+
+class TestCallLoop:
+    """Proposer.call(): cache, retry, backend, harvest, cleanup, audit (WIN-PROP task 2)."""
+
+    def test_call_success_first_try(self, monkeypatch):
+        fake = _Fake(("hi", 0.01, ""))
+        p = _make(monkeypatch, fake)
+        r = p.call("mission", None, "lbl")
+        assert r.ok and r.text == "hi"
+        assert r.attempts == 1
+        assert r.cost_usd == 0.01
+        assert len(p._calls) == 1
+
+    def test_call_uses_cache(self, monkeypatch, tmp_path):
+        fake = _Fake(("first", 0.01, ""))
+        p = _make(monkeypatch, fake, audit_dir=tmp_path)
+        p.call("mission", None, "lbl")
+        r = p.call("mission", None, "lbl")
+        assert r.cached and r.text == "first"
+        assert len(fake.calls) == 1
+
+    def test_call_retries_then_succeeds(self, monkeypatch):
+        fake = _Fake(("", 0.0, "empty"), ("", 0.0, ""), ("ok", 0.02, ""))
+        sleeps: list[float] = []
+        p = _make(monkeypatch, fake, sleeps=sleeps, attempts=3)
+        r = p.call("mission", None, "lbl")
+        assert r.ok and r.attempts == 3
+        assert sleeps == [10, 20]
+
+    def test_call_timeout_raises(self, monkeypatch, tmp_path):
+        fake = _Fake(subprocess.TimeoutExpired(cmd="claude", timeout=5))
+        p = _make(monkeypatch, fake, attempts=2, audit_dir=tmp_path)
+        with pytest.raises(ProposerError, match="timeout after") as info:
+            p.call("mission", None, "lbl", timeout=5)
+        assert info.value.attempts == 2
+        metas = list(tmp_path.glob("*.meta.json"))
+        assert len(metas) == 1
+        assert json.loads(metas[0].read_text(encoding="utf-8"))["ok"] is False
+
+    def test_call_generic_exception_recorded(self, monkeypatch):
+        fake = _Fake(ValueError("boom"))
+        p = _make(monkeypatch, fake)
+        with pytest.raises(ProposerError, match="ValueError"):
+            p.call("mission", None, "lbl")
+
+    def test_call_harvest(self, monkeypatch, tmp_path):
+        def write_tree(cwd):
+            tree = cwd / "context" / "harness"
+            tree.mkdir(parents=True)
+            (tree / "a.txt").write_text("edited", encoding="utf-8")
+
+        fake = _Fake(("done", 0.0, ""), on_call=write_tree)
+        audit = tmp_path / "audit"
+        p = _make(monkeypatch, fake, audit_dir=audit)
+        r = p.call("mission", None, "lbl", harvest="context/harness")
+        assert r.workspace is not None
+        assert r.workspace.parent == audit
+        assert r.workspace.name.endswith(".workspace")
+        assert (r.workspace / "a.txt").read_text(encoding="utf-8") == "edited"
+
+    def test_call_harvest_missing_drops_stale(self, monkeypatch, tmp_path):
+        audit = tmp_path / "audit"
+        audit.mkdir()
+        key = _call_fingerprint("lbl", "mission", "", None)
+        stale = audit / f"lbl.{key}.workspace"
+        stale.mkdir()
+        (stale / "old.txt").write_text("stale", encoding="utf-8")
+        fake = _Fake(("done", 0.0, ""))
+        p = _make(monkeypatch, fake, audit_dir=audit)
+        r = p.call("mission", None, "lbl", harvest="context/harness")
+        assert r.ok and r.workspace is None
+        assert not stale.exists()
+
+    def test_call_cleans_tmpdir(self, monkeypatch):
+        made: list[Path] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def recording_mkdtemp(*args, **kwargs):
+            d = real_mkdtemp(*args, **kwargs)
+            made.append(Path(d))
+            return d
+
+        monkeypatch.setattr(tempfile, "mkdtemp", recording_mkdtemp)
+        _make(monkeypatch, _Fake(("ok", 0.0, ""))).call("mission", None, "lbl")
+        failing = _make(monkeypatch, _Fake(RuntimeError("x")))
+        with pytest.raises(ProposerError):
+            failing.call("mission", None, "lbl")
+        session_dirs = [d for d in made if d.name.startswith("harness2-prop-")]
+        assert len(session_dirs) >= 3
+        assert not any(d.exists() for d in session_dirs)
+
+    def test_call_copies_context(self, monkeypatch, tmp_path):
+        ctx = tmp_path / "ctx"
+        (ctx / "sub").mkdir(parents=True)
+        (ctx / "a.txt").write_text("alpha", encoding="utf-8")
+        (ctx / "sub" / "b.txt").write_text("beta", encoding="utf-8")
+        seen: dict[str, str] = {}
+
+        def check(cwd):
+            seen["a"] = (cwd / "context" / "a.txt").read_text(encoding="utf-8")
+            seen["b"] = (cwd / "context" / "sub" / "b.txt").read_text(encoding="utf-8")
+
+        fake = _Fake(("ok", 0.0, ""), on_call=check)
+        _make(monkeypatch, fake).call("mission", ctx, "lbl")
+        assert seen == {"a": "alpha", "b": "beta"}
+
+    def test_call_bad_context_dir_ignored(self, monkeypatch, tmp_path):
+        plain_file = tmp_path / "plain.txt"
+        plain_file.write_text("x", encoding="utf-8")
+        context_seen: list[bool] = []
+        fake = _Fake(("ok", 0.0, ""), on_call=lambda cwd: context_seen.append((cwd / "context").exists()))
+        p = _make(monkeypatch, fake)
+        for bad in (tmp_path / "missing", plain_file):
+            r = p.call("mission", bad, "lbl")
+            assert r.ok
+        assert len(fake.calls) == 2
+        assert context_seen == [False, False]

@@ -38,6 +38,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -146,6 +147,8 @@ class Proposer:
     project: str = field(default_factory=lambda: os.environ.get("HARNESS2_VERTEX_PROJECT", ""))
     region: str = "us-central1"
     _calls: list[Reply] = field(default_factory=list)
+    # Injected so tests never really wait between retries (upstream calls time.sleep directly).
+    _sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.spec.model.strip():
@@ -200,15 +203,75 @@ class Proposer:
     ) -> Reply:
         """Run one session. Raises ProposerError if no usable reply after `attempts`.
 
-        Windows adaptation: stubbed. Raises NotImplementedError until adapter integration.
-        Actual implementation will integrate with LM Studio / Ollama adapters.
-
         `harvest` names a subpath of the session's working directory to copy out before that
         directory is destroyed -- e.g. "context/harness", which is how an edited tree comes back.
         """
-        raise NotImplementedError(
-            "Proposer.call() is stubbed on Windows. "
-            "Implement adapter integration before calling."
+
+        cache_key = _call_fingerprint(label, mission, system, context_dir)
+        cached = self._cached(label, cache_key, require_workspace=bool(harvest))
+        if cached is not None:
+            self._calls.append(cached)
+            return cached
+
+        wall = int(timeout or self.spec.timeout)
+        tries = max(1, int(self.attempts if max_attempts is None else max_attempts))
+        last = ""
+        spent_usd = 0.0
+        t0 = time.time()
+        for attempt in range(1, tries + 1):
+            if attempt > 1:
+                self._sleep(10 * (attempt - 1))
+            tmp = Path(tempfile.mkdtemp(prefix="harness2-prop-"))
+            try:
+                if context_dir and Path(context_dir).is_dir():
+                    shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
+                with _SEM if _SEM is not None else contextlib.nullcontext():
+                    text, cost, err = (
+                        self._claude_cli if self.spec.kind == "claude_cli" else self._opencode
+                    )(tmp, mission, system, wall)
+                spent_usd += cost
+                if not text.strip():
+                    last = err or "empty reply"
+                    continue
+                r = Reply(
+                    label=label,
+                    text=text,
+                    ok=True,
+                    cost_usd=spent_usd,
+                    wall_s=round(time.time() - t0, 1),
+                    attempts=attempt,
+                    channel=self.spec.kind,
+                )
+                if harvest:
+                    r.workspace = self._harvest(tmp, harvest, label, cache_key)
+                    if r.workspace is None:
+                        _drop_workspace(self._paths(label, cache_key))
+                self._write_audit(r, mission, system, cache_key)
+                self._calls.append(r)
+                return r
+            except subprocess.TimeoutExpired:
+                last = f"timeout after {wall}s"
+            except Exception as exc:
+                last = f"{type(exc).__name__}: {exc}"
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+        r = Reply(
+            label=label,
+            text="",
+            ok=False,
+            wall_s=round(time.time() - t0, 1),
+            attempts=tries,
+            channel=self.spec.kind,
+            error=last,
+            cost_usd=spent_usd,
+        )
+        self._calls.append(r)
+        self._write_audit(r, mission, system, cache_key)
+        raise ProposerError(
+            f"[{label}] {self.spec.kind}/{self.spec.model}: {last}",
+            attempts=tries,
+            cost_usd=spent_usd,
         )
 
     def _claude_cli(
