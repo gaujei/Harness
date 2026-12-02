@@ -1,0 +1,55 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Task discovery and optional user-created partitions; no bundled task lists."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from pathlib import Path
+
+from .. import config
+
+
+def discover(bench: str, subset: str | None = None) -> dict[str, str]:
+    """Return sorted task IDs mapped to their dataset-provided domain."""
+    if bench == "jb":
+        root = config.jb_repo() / "dataset" / "main"
+        tasks = {
+            p.stem: "jb"
+            for p in sorted(root.glob("*.json"))
+            if p.is_file()
+        }
+    elif bench == "lab":
+        root = config.lab_repo() / "dataset" / "main"
+        tasks = {
+            p.stem: "lab"
+            for p in sorted(root.glob("*.json"))
+            if p.is_file()
+        }
+    elif bench == "wb":
+        root = config.wb_repo() / "dataset" / "main"
+        tasks = {
+            p.stem: "wb"
+            for p in sorted(root.glob("*.json"))
+            if p.is_file()
+        }
+    else:
+        tasks = {}
+
+    if subset:
+        tasks = {k: v for k, v in tasks.items() if k.startswith(subset)}
+
+    return dict(sorted(tasks.items()))

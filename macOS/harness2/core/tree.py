@@ -15,8 +15,8 @@
 """The c1..c8 component tree: read, validate, write, diff — parametrised by SurfaceSpec.
 
 macOS adaptation notes:
-    - `SurfaceSpec` is imported from `spec.py` (already defined there).
-    - File I/O functions (`read_tree`, `write_tree`) are stubs for future use.
+    - `SurfaceSpec` is imported from `spec.py` (defined in that module and re-exported here).
+    - File I/O (`read_tree`, `is_tree`, `write_tree`) is implemented; rel paths use "/" on every OS.
     - Core validation logic (`normalize_rel`, `is_allowed`) is fully implemented.
     - The edit contract is omitted-is-inherited: a proposal emits only what it changes.
 """
@@ -174,63 +174,75 @@ def _stub_paths(surface: SurfaceSpec) -> frozenset[str]:
 
 
 # ---------------------------------------------------------------------------
-# File I/O stubs (for future use).
+# File I/O.
 # ---------------------------------------------------------------------------
 
 
 def read_tree(
     surface: SurfaceSpec, d: Path | str, *, rejected: list[str] | None = None
 ) -> Tree:
-    """Stub: Read tree from directory.
+    """rel -> content for every file on the editable surface, README stubs excluded.
 
-    macOS adaptation: Not yet implemented. Returns empty tree.
-
-    Args:
-        surface: The surface specification.
-        d: Directory path to read.
-        rejected: Optional list to collect off-surface paths.
-
-    Returns:
-        Empty tree (stub).
+    Pass `rejected` to collect paths that exist on disk but are off the surface.
+    Relative paths always use forward slashes, on every platform.
     """
-    # TODO: Implement file reading for macOS.
-    return {}
+    d = Path(d)
+    out: Tree = {}
+    if not d.is_dir():
+        return out
+    stubs = _stub_paths(surface)
+    for p in sorted(d.rglob("*")):
+        if not p.is_file() or "__pycache__" in p.parts:
+            continue
+        rel = p.relative_to(d).as_posix()
+        if rel in stubs:
+            continue
+        if not is_allowed(surface, rel):
+            if rejected is not None:
+                rejected.append(rel)
+            continue
+        out[rel] = p.read_text(encoding="utf-8", errors="replace")
+    return out
 
 
 def is_tree(surface: SurfaceSpec, d: Path | str) -> bool:
-    """Stub: Check if directory is a valid tree.
-
-    macOS adaptation: Not yet implemented. Returns False.
-
-    Args:
-        surface: The surface specification.
-        d: Directory path to check.
-
-    Returns:
-        False (stub).
-    """
-    # TODO: Implement tree validation for macOS.
-    return False
+    """True when `d` is a directory holding at least one always-on file."""
+    d = Path(d)
+    return d.is_dir() and any((d / a).is_file() for a in surface.always_on)
 
 
 def write_tree(
     surface: SurfaceSpec, tree: Tree, dest: Path | str, *, stubs: bool = True
 ) -> Path:
-    """Stub: Write tree to directory.
+    """Materialise an exact editable tree, with always-on files and optional stubs present.
 
-    macOS adaptation: Not yet implemented. Returns dest unchanged.
-
-    Args:
-        surface: The surface specification.
-        tree: The component tree to write.
-        dest: Destination directory path.
-        stubs: Whether to write stub files.
-
-    Returns:
-        Destination path (unchanged).
+    Files outside the editable surface are preserved; editable files already there are not.
     """
-    # TODO: Implement file writing for macOS.
-    return Path(dest)
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    stub_set = _stub_paths(surface)
+    for p in sorted(dest.rglob("*"), reverse=True):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(dest).as_posix()
+        if is_allowed(surface, rel) or rel in stub_set:
+            p.unlink()
+    for a in surface.always_on:
+        p = dest / a
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if a not in tree and not p.exists():
+            p.write_text("", encoding="utf-8")
+    for rel, content in tree.items():
+        p = dest / normalize_rel(rel)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    if stubs:
+        for rel, body in surface.stubs:
+            p = dest / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if not p.exists():
+                p.write_text(body, encoding="utf-8")
+    return dest
 
 
 def always_on_text(surface: SurfaceSpec, tree: Tree) -> str:

@@ -1,0 +1,93 @@
+# Copyright 2026 Harness² macOS Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for the proposer permission boundary (PR-04) and its config builders."""
+
+import json
+
+import pytest
+
+from harness2.core import sandbox
+from harness2.core.proposer import Proposer
+from harness2.core.spec import ChannelSpec
+
+MODEL = "lmstudio-community/qwen3.6-35b-a3b-mlx"
+
+
+def _proposer(model: str = MODEL) -> Proposer:
+    return Proposer(ChannelSpec(kind="opencode", model=model))
+
+
+def test_permission_block_confines_to_cwd(tmp_path):
+    root = str(tmp_path.resolve())
+    perm = sandbox.permission_block(tmp_path)
+    assert perm["edit"] == "allow"
+    assert perm["bash"] == "deny"
+    assert perm["external_directory"]["*"] == "deny"
+    assert perm["external_directory"][root] == "allow"
+    assert perm["external_directory"][f"{root}/**"] == "allow"
+
+
+def test_sandbox_config_is_valid_json_with_provider_and_permission(tmp_path):
+    cfg = json.loads(sandbox.sandbox_config(tmp_path, "http://127.0.0.1:1234/v1", [MODEL]))
+    assert cfg["provider"]["lmstudio"]["options"]["baseURL"] == "http://127.0.0.1:1234/v1"
+    assert MODEL in cfg["provider"]["lmstudio"]["models"]
+    assert cfg["permission"]["bash"] == "deny"
+
+
+def test_provider_block_requires_models():
+    with pytest.raises(ValueError):
+        sandbox.provider_block("http://x/v1", [])
+
+
+def test_model_arg_keeps_full_lmstudio_id():
+    assert _proposer()._model_arg() == f"lmstudio/{MODEL}"
+
+
+def test_argv_has_no_dir_and_runs_standalone_auto():
+    argv = _proposer()._opencode_argv("hi", opencode_bin="/bin/oc")
+    assert "--dir" not in argv
+    assert argv[0] == "/bin/oc"
+    for flag in ("--standalone", "--auto"):
+        assert flag in argv
+    assert argv[argv.index("--format") + 1] == "json"
+    assert argv[argv.index("--model") + 1] == f"lmstudio/{MODEL}"
+    assert argv[-1] == "hi"
+
+
+def test_argv_adds_variant_when_effort_set():
+    p = Proposer(ChannelSpec(kind="opencode", model=MODEL, effort="high"))
+    argv = p._opencode_argv("hi", opencode_bin="oc")
+    assert argv[argv.index("--variant") + 1] == "high"
+
+
+def test_env_injects_config_and_confines_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCODE_PERMISSION", '{"bash":"allow"}')
+    cfg = sandbox.sandbox_config(tmp_path, "http://127.0.0.1:1234/v1", [MODEL])
+    env = _proposer()._opencode_env(tmp_path, cfg)
+    assert env["OPENCODE_CONFIG_CONTENT"] == cfg
+    assert env["XDG_DATA_HOME"] == str(tmp_path / ".ocdata")
+    assert env["XDG_STATE_HOME"] == str(tmp_path / ".ocstate")
+    assert "OPENCODE_PERMISSION" not in env
+
+
+def test_env_drops_host_secrets(tmp_path, monkeypatch):
+    from harness2 import config
+
+    secret = sorted(config.SCRUB_ENV)[0]
+    monkeypatch.setenv(secret, "should-not-leak")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    env = _proposer()._opencode_env(tmp_path, "{}")
+    assert secret not in env
+    assert env["PATH"] == "/usr/bin:/bin"

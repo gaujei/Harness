@@ -39,6 +39,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import config
 from .spec import ChannelSpec
 
 SYSTEM_ARG_MAX = 120_000
@@ -159,6 +160,48 @@ class Proposer:
             "Proposer.call() is stubbed on macOS. "
             "Implement adapter integration before calling."
         )
+
+    def _model_arg(self) -> str:
+        """The `--model` value OpenCode expects: `lmstudio/<full LM Studio id>`.
+
+        The LM Studio id itself contains a slash, so only the leading `lmstudio/` is added.
+        """
+        return f"lmstudio/{self.spec.model}"
+
+    def _opencode_argv(self, prompt: str, *, opencode_bin: str) -> list[str]:
+        """argv for one non-interactive OpenCode run. No `--dir`: this build does not accept it;
+        the working directory is the subprocess `cwd`."""
+        argv = [
+            opencode_bin,
+            "run",
+            "--standalone",
+            "--auto",
+            "--model",
+            self._model_arg(),
+            "--format",
+            "json",
+        ]
+        if self.spec.effort:
+            argv += ["--variant", self.spec.effort]
+        return argv + [prompt]
+
+    def _opencode_env(self, cwd: Path, config_json: str) -> dict[str, str]:
+        """Environment for one OpenCode run: scrubbed host env, the sandbox config injected via
+        `OPENCODE_CONFIG_CONTENT`, and OpenCode's own state kept inside `cwd`.
+
+        `config_json` comes from `sandbox.sandbox_config()`. The permission block in it is what
+        confines the session; `OPENCODE_PERMISSION` is not used because it is not honored.
+        """
+        e = config.scrub_env()
+        e.update(
+            {
+                "OPENCODE_CONFIG_CONTENT": config_json,
+                "XDG_DATA_HOME": str(Path(cwd) / ".ocdata"),
+                "XDG_STATE_HOME": str(Path(cwd) / ".ocstate"),
+            }
+        )
+        e.pop("OPENCODE_PERMISSION", None)
+        return e
 
     def _claude_cli(
         self, cwd: Path, mission: str, system: str, wall: int
