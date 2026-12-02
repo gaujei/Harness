@@ -559,3 +559,121 @@ class TestClaudeCli:
         assert rec["stdin"] == f"# SYSTEM INSTRUCTIONS\n\n{system}\n\n# END\n\n{mission}"
         assert not any("pwned" in arg for arg in rec["argv"])
         assert not (tmp_path / "marker.txt").exists()
+
+
+FAKE_BUN_CMD = FIXTURES / "fake_bun.cmd"
+
+
+class _FakeBun:
+    """Points HARNESS2_BUN_PATH at the fake bun and reads back what it was given."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self._monkeypatch = monkeypatch
+        self.record_file = tmp_path / "fake_bun_record.json"
+        monkeypatch.setenv("FAKE_BUN_RECORD", str(self.record_file))
+        # fake_bun.cmd calls `python`; make that resolve to this interpreter in any shell.
+        monkeypatch.setenv(
+            "PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")
+        )
+        for name in ("ANSWER", "STDOUT", "STDERR", "RC", "SLEEP"):
+            monkeypatch.delenv(f"FAKE_BUN_{name}", raising=False)
+        monkeypatch.setenv("HARNESS2_BUN_PATH", str(FAKE_BUN_CMD))
+
+    def set(self, **env):
+        names = {"answer": "ANSWER", "stdout": "STDOUT", "stderr": "STDERR", "rc": "RC", "sleep": "SLEEP"}
+        for key, value in env.items():
+            self._monkeypatch.setenv(f"FAKE_BUN_{names[key]}", str(value))
+
+    def record(self) -> dict:
+        return json.loads(self.record_file.read_text(encoding="utf-8"))
+
+
+def _make_checkout(root: Path) -> Path:
+    (root / "packages" / "opencode" / "src").mkdir(parents=True)
+    (root / "packages" / "opencode" / "src" / "index.ts").write_text("// fake\n", encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def fake_bun(monkeypatch, tmp_path):
+    monkeypatch.setenv("HARNESS2_OPENCODE_DIR", str(_make_checkout(tmp_path / "oc")))
+    return _FakeBun(monkeypatch, tmp_path)
+
+
+def _oc_spec(**kwargs):
+    from harness2.core.spec import ChannelSpec
+
+    return ChannelSpec(kind="opencode", model="openai/test-model", **kwargs)
+
+
+def _work_dir(tmp_path: Path) -> Path:
+    """A session directory whose path has a space and (on Windows) backslashes."""
+    d = tmp_path / "work dir" / "session 1"
+    d.mkdir(parents=True)
+    return d
+
+
+class TestOpenCode:
+    """Proposer._opencode backend, Windows form (WIN-PROP task 4). Only fake bun runs."""
+
+    def test_opencode_reads_answer_file(self, fake_bun, tmp_path):
+        fake_bun.set(answer="ans")
+        cwd = _work_dir(tmp_path)
+        assert Proposer(_oc_spec())._opencode(cwd, "mission", "", 30) == ("ans", 0.0, "")
+
+    def test_opencode_falls_back_to_stdout(self, fake_bun, tmp_path):
+        event = '{"type":"text","part":{"type":"text","text":"from stdout"}}'
+        fake_bun.set(stdout=event)
+        cwd = _work_dir(tmp_path)
+        assert Proposer(_oc_spec())._opencode(cwd, "mission", "", 30) == ("from stdout", 0.0, "")
+
+    def test_opencode_missing_checkout_message(self, monkeypatch, fake_bun, tmp_path):
+        empty = tmp_path / "no_checkout"
+        empty.mkdir()
+        monkeypatch.setenv("HARNESS2_OPENCODE_DIR", str(empty))
+        with pytest.raises(FileNotFoundError) as info:
+            Proposer(_oc_spec())._opencode(_work_dir(tmp_path), "mission", "", 30)
+        assert str(empty) in str(info.value)
+        assert "HARNESS2_OPENCODE_DIR" in str(info.value)
+
+    def test_opencode_missing_bun_message(self, monkeypatch, fake_bun, tmp_path):
+        monkeypatch.setenv("HARNESS2_BUN_PATH", str(tmp_path / "nope" / "bun.exe"))
+        with pytest.raises(FileNotFoundError) as info:
+            Proposer(_oc_spec())._opencode(_work_dir(tmp_path), "mission", "", 30)
+        assert "HARNESS2_BUN_PATH" in str(info.value)
+
+    def test_opencode_failure_err(self, fake_bun, tmp_path):
+        fake_bun.set(rc=1)
+        text, cost, err = Proposer(_oc_spec())._opencode(_work_dir(tmp_path), "mission", "", 30)
+        assert text == ""
+        assert cost == 0.0
+        assert "rc=1" in err
+
+    def test_opencode_writes_mission_and_config(self, fake_bun, tmp_path):
+        fake_bun.set(answer="a")
+        cwd = _work_dir(tmp_path)
+        Proposer(_oc_spec(steps=7))._opencode(cwd, "MISSION TEXT", "SYS", 30)
+        assert (cwd / "MISSION.md").read_text(encoding="utf-8") == "SYS\n\n---\n\nMISSION TEXT"
+        config = json.loads((cwd / "opencode.json").read_text(encoding="utf-8"))
+        assert config == {"agent": {"build": {"steps": 7}}}
+
+    def test_opencode_permission_json_windows_path(self, fake_bun, tmp_path):
+        fake_bun.set(answer="a")
+        cwd = _work_dir(tmp_path)
+        Proposer(_oc_spec())._opencode(cwd, "mission", "", 30)
+        raw = fake_bun.record()["env"]["OPENCODE_PERMISSION"]
+        posix = cwd.as_posix()
+        assert json.loads(raw) == {
+            "external_directory": {"*": "deny", posix: "allow", f"{posix}/**": "allow"}
+        }
+        assert "\\" not in raw
+
+    def test_opencode_mission_not_in_argv(self, fake_bun, tmp_path):
+        fake_bun.set(answer="a")
+        cwd = _work_dir(tmp_path)
+        mission = 'boss says " & del * %PATH% `whoami`'
+        Proposer(_oc_spec())._opencode(cwd, mission, "", 30)
+        assert mission in (cwd / "MISSION.md").read_text(encoding="utf-8")
+        joined = " ".join(fake_bun.record()["argv"])
+        for piece in ("& del", "%PATH%", "whoami", "boss"):
+            assert piece not in joined

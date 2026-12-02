@@ -323,8 +323,80 @@ class Proposer:
         return text, float(payload.get("total_cost_usd") or 0.0), err
 
     def _opencode(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
-        """Stubbed on Windows. Raises NotImplementedError."""
-        raise NotImplementedError("_opencode is stubbed on Windows")
+        """Run `bun run ... src/index.ts run` once. Returns (text, cost_usd, err).
+
+        Raises FileNotFoundError when bun or the OpenCode checkout is missing (call() records it).
+        Raises subprocess.TimeoutExpired when the wall clock runs out (call() handles it).
+        """
+        cwd = Path(cwd)
+        bun = _bun_path()
+        oc = _opencode_dir()
+        (cwd / "MISSION.md").write_text(
+            (f"{system}\n\n---\n\n" if system else "") + mission, encoding="utf-8"
+        )
+        out = cwd / "output"
+        out.mkdir(exist_ok=True)
+        (cwd / "opencode.json").write_text(
+            json.dumps({"agent": {"build": {"steps": self.spec.steps}}}), encoding="utf-8"
+        )
+        prompt = (
+            "Read MISSION.md first. Do what it asks. Reply with the requested output as "
+            "your final message AND save it verbatim to output/answer.md."
+        )
+
+        env = self.env()
+        # as_posix(): a Windows backslash inside this JSON would be read as an escape.
+        posix = cwd.as_posix()
+        env["OPENCODE_PERMISSION"] = json.dumps(
+            {"external_directory": {"*": "deny", posix: "allow", f"{posix}/**": "allow"}}
+        )
+        env["XDG_DATA_HOME"] = str(cwd / ".ocdata")
+        env["XDG_STATE_HOME"] = str(cwd / ".ocstate")
+
+        cmd = [
+            str(bun),
+            "run",
+            "--cwd",
+            str(oc / "packages" / "opencode"),
+            "--conditions=browser",
+            "src/index.ts",
+            "run",
+            prompt,
+            "--dir",
+            str(cwd),
+            "--model",
+            self.spec.model,
+            "--format",
+            "json",
+        ]
+        if self.spec.effort:
+            cmd += ["--variant", self.spec.effort]
+        p = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,  # never let bun wait on an inherited console
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=wall,
+        )
+        stdout = p.stdout or ""
+        cost = _opencode_cost(stdout)
+        text, err = _opencode_stdout(stdout)
+        if err:
+            return "", cost, err
+        ans = out / "answer.md"
+        if ans.is_file():
+            saved = ans.read_text(encoding="utf-8", errors="replace")
+            if saved.strip():
+                return saved, cost, ""
+        if text.strip():
+            return text, cost, ""
+        tail = _strip_oc_banner(p.stderr or "").strip()[-300:]
+        return "", cost, f"rc={p.returncode}: {tail or 'empty reply'}"
 
     def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
         """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""
@@ -408,6 +480,38 @@ def _drop_workspace(paths: dict[str, Path] | None) -> None:
     """Remove a stale harvested workspace so a later cache read cannot serve it."""
     if paths:
         shutil.rmtree(paths["workspace"], ignore_errors=True)
+
+
+def _bun_path() -> Path:
+    """The bun executable: HARNESS2_BUN_PATH if it names a file, else `bun` on PATH.
+
+    Read at call time (not import time) so a changed environment is seen. Raises
+    FileNotFoundError naming HARNESS2_BUN_PATH when neither exists.
+    """
+    env_path = (os.environ.get("HARNESS2_BUN_PATH") or "").strip()
+    if env_path and Path(env_path).is_file():
+        return Path(env_path)
+    found = shutil.which("bun")
+    if found and Path(found).is_file():
+        return Path(found)
+    raise FileNotFoundError(
+        f"bun not found: HARNESS2_BUN_PATH={env_path or '(unset)'} is not a file and `bun` "
+        "is not on PATH; install bun or set HARNESS2_BUN_PATH to the bun executable"
+    )
+
+
+def _opencode_dir() -> Path:
+    """The OpenCode checkout to run through bun: HARNESS2_OPENCODE_DIR (default ~/workspaces/opencode).
+
+    Raises FileNotFoundError naming the path and HARNESS2_OPENCODE_DIR when src/index.ts is absent.
+    """
+    oc = Path(os.environ.get("HARNESS2_OPENCODE_DIR") or str(Path.home() / "workspaces" / "opencode"))
+    if not (oc / "packages" / "opencode" / "src" / "index.ts").is_file():
+        raise FileNotFoundError(
+            f"no OpenCode checkout at {oc}: packages/opencode/src/index.ts is missing; "
+            "point HARNESS2_OPENCODE_DIR at an OpenCode checkout"
+        )
+    return oc
 
 
 def _parse_json(stdout: str) -> dict:
