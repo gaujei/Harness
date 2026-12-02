@@ -42,3 +42,6 @@ htmlcov/
 
 # 開發計畫書參考
 docs/task-1.4-*
+
+# demo / local runs
+runs/

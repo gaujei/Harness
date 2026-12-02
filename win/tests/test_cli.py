@@ -139,12 +139,12 @@ class TestCLICommands:
         result = main(["--bench", "jb"])
         assert result == 1
 
-    def test_demo_main_returns_nonzero(self):
-        """cli.demo.main() should return non-zero for stub."""
+    def test_demo_main_succeeds(self, tmp_path):
+        """cli.demo.main() is implemented (deterministic, no model) and should succeed."""
         from harness2.cli.demo import main
 
-        result = main([])
-        assert result == 1
+        result = main(["--output", str(tmp_path / "demo"), "--k", "1", "--mode", "parallel"])
+        assert result == 0
 
     def test_report_main_returns_nonzero(self):
         """cli.report.main() should return non-zero for stub."""

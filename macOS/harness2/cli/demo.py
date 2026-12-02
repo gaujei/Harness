@@ -12,19 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run the real recursion and library workflow with local, deterministic editors.
-
-macOS adaptation notes:
-    - Stub module: full demo integration requires substrate adapters and
-      benchmark modules (jobbench, workbuddy, lab).
-    - CLI argument parsing is preserved; actual execution raises NotImplementedError.
-"""
+"""Run the real recursion and library workflow with local, deterministic editors."""
 
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+
+from ..core.schedule import mode_token, run_domain
+from ..demo import DemoAdapter, DemoProposer
 
 
 def main(argv=None) -> int:
@@ -35,11 +32,26 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.k < 1:
         parser.error("--k must be positive")
-    print(
-        "Stub: demo mode not yet portable on macOS; full integration requires substrate "
-        "adapters (OpencodeSubstrate, CodexSubstrate) and benchmark modules."
+    root = args.output.expanduser().resolve()
+    adapter = DemoAdapter(root)
+    proposer = DemoProposer(adapter.spec.channels["proposer"])
+    modes = ("agg", "seq") if args.mode == "both" else (mode_token(args.mode),)
+    result = run_domain(
+        "accounting",
+        adapter.tasks(),
+        args.k,
+        adapter=adapter,
+        prop=proposer,
+        runs_root=adapter.spec.runs_root,
+        library_root=root / "library" / f"k{args.k}",
+        modes=modes,
     )
-    return 1
+    result["execution_count"] = adapter.execution_count
+    result["editor_calls"] = len(proposer._calls)
+    report = root / "demo.json"
+    report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(f"Local demo: {result['done']} tasks completed; {result['failed']} failed. {report}")
+    return int(result["failed"] > 0)
 
 
 if __name__ == "__main__":
