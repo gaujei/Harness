@@ -155,6 +155,26 @@ class TestModelStatus:
         assert isinstance(status.ollama_models, list)
         assert elapsed < 5
 
+    def test_status_cli_no_backends_exit_1(self, _cli: FakeCli, monkeypatch, capsys):
+        from harness2.cli import _cmd_status
+
+        monkeypatch.setattr(hp, "check_development_environment", lambda: {"python_version": "x"})
+        assert _cmd_status() == 1
+        out = capsys.readouterr().out
+        assert out.count("未安裝") == 2
+        assert _cli.calls == []
+
+    def test_status_cli_ollama_only_exit_0(self, fake_ollama: FakeCli, monkeypatch, capsys):
+        from harness2.cli import _cmd_status
+
+        monkeypatch.setattr(hp, "check_development_environment", lambda: {"python_version": "x"})
+        fake_ollama.stdout[("ollama", "ps")] = OLLAMA_PS_HEADER + "model-a:latest abc 1 GB\n"
+        assert _cmd_status() == 0
+        out = capsys.readouterr().out
+        assert "LM Studio: 未安裝" in out
+        assert "Ollama: 可用，已載入 1" in out
+        assert "[ollama] model-a:latest" in out
+
 
 class TestModelSwitching:
     def test_list_available_models_matches_spec(self):

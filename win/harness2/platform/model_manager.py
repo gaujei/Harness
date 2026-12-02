@@ -284,3 +284,13 @@ def switch_model(target_alias: str) -> tuple[bool, str]:
 def check_llm_available() -> bool:
     """Return True if at least one backend (lms or ollama) is installed."""
     return LMS_PATH is not None or OLLAMA_PATH is not None
+
+
+def lms_installed() -> bool:
+    """Return True if LM Studio's `lms` executable was found."""
+    return LMS_PATH is not None
+
+
+def ollama_installed() -> bool:
+    """Return True if the `ollama` executable was found."""
+    return OLLAMA_PATH is not None
