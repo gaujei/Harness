@@ -4,7 +4,7 @@
 
 **版本**: v0.2.0（開案稿，第 2 輪）
 **日期**: 2026-12-03
-**狀態**: 獨立審查第 2 輪 PASS（2026-12-03）。待老闆核可與 skip_permissions 決定；核可後派工。計畫通過不代表程式已實作或功能已放行。
+**狀態**: 獨立審查第 2 輪 PASS（2026-12-03）。老闆 2026-12-03 決定 skip_permissions **預設關**（「預設關」）。可派工。計畫通過不代表程式已實作或功能已放行。
 **依據**: `win/docs/開發計畫書.md` §1.3「`Proposer.call()` 仍是 stub…端到端流程目前無法執行」；上游 `harness2C++/core/proposer.py`（唯讀，commit 6868817）。
 
 ## 老闆原話
@@ -22,9 +22,9 @@
 - 不在測試裡呼叫真的 `claude` 或 `opencode`。
 - 不推 main。
 
-## 待老闆決定（開工前定案）
+## 老闆已決定（2026-12-03：「預設關」）
 上游 `_claude_cli` 固定帶 `--dangerously-skip-permissions`（讓 Claude CLI 在暫存目錄裡不問權限直接動手）。研究報告第 3 章已把「沙箱停用」列為高風險。
-- **建議（預設）**：win 版預設**不帶**這個旗標；要帶要在 `ChannelSpec` 明確設 `skip_permissions=True`，並在稽核 meta 記下來。
+- **已採用**：win 版預設**不帶**這個旗標；要帶要在 `ChannelSpec` 明確設 `skip_permissions=True`，並在稽核 meta 記下來。
 - 替代：照上游預設帶。副作用：任何 mission 文字都能讓 CLI 在本機動手，只靠暫存目錄隔離。
 
 ---
