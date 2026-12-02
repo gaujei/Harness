@@ -28,8 +28,10 @@ final message. Prompts use stdin, and empty replies raise an error.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -43,15 +45,54 @@ from .spec import ChannelSpec
 
 SYSTEM_ARG_MAX = 120_000
 
-# Windows adaptation: concurrency control (no external config dependency)
-MAX_CONCURRENCY = 4  # Default; can be overridden via environment variable
-try:
-    _max = int(__import__("os").environ.get("HARNESS2_PROPOSER_CONCURRENCY", str(MAX_CONCURRENCY)))
-    MAX_CONCURRENCY = _max if _max > 0 else 4
-except (ValueError, OSError):
-    pass
+# Windows settings: environment variables with defaults (upstream read these from config.py).
+BUN = Path(
+    os.environ.get("HARNESS2_BUN_PATH")
+    or str(Path.home() / ".bun" / "bin" / ("bun.exe" if os.name == "nt" else "bun"))
+)
+OPENCODE_DIR = Path(
+    os.environ.get("HARNESS2_OPENCODE_DIR") or str(Path.home() / "workspaces" / "opencode")
+)
 
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+MAX_CONCURRENCY = _env_int("HARNESS2_PROPOSER_CONCURRENCY", 2)  # upstream default: 2
 _SEM = threading.BoundedSemaphore(MAX_CONCURRENCY) if MAX_CONCURRENCY > 0 else None
+
+# Secrets scrubbed from the child environment (upstream config.SCRUB_ENV, minus GitHub tokens,
+# which must survive). Patterns catch the rest of the *_API_KEY and *_SECRET* family.
+# `*_TOKEN` is deliberately NOT a pattern: only the named provider tokens are dropped.
+_SCRUB_NAMES = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_GENERATIVE_AI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SESSION_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
+    }
+)
+_SCRUB_PATTERNS = ("*_API_KEY", "*_SECRET*")
+
+# The provider credentials an OpenCode `provider/...` model needs; claude_cli gets none.
+_PROVIDER_KEYS = {
+    "openai": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+    "google": ("GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY"),
+    "amazon-bedrock": ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK"),
+}
+_ALL_PROVIDER_KEYS = frozenset(k for keys in _PROVIDER_KEYS.values() for k in keys)
 
 
 def _obj(d: dict, key: str) -> dict:
@@ -102,8 +143,8 @@ class Proposer:
     spec: ChannelSpec
     audit_dir: Path | None = None
     attempts: int = 2
-    project: str = "windows-adaptation"  # Placeholder; unused on Windows
-    region: str = "us-central1"  # Placeholder; unused on Windows
+    project: str = field(default_factory=lambda: os.environ.get("HARNESS2_VERTEX_PROJECT", ""))
+    region: str = "us-central1"
     _calls: list[Reply] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -111,22 +152,32 @@ class Proposer:
             raise ValueError("Set HARNESS2_IMPROVER_MODEL before starting model sessions")
 
     def env(self) -> dict[str, str]:
-        """Return environment for subprocess calls.
+        """Child-process environment: a copy of os.environ with secrets removed.
 
-        Windows adaptation: returns minimal env (no Google Cloud credentials).
-        Actual adapter integration will override this method.
+        claude_cli keeps no provider credential; other kinds keep only the credentials their
+        own model needs. Vertex variables are added only when HARNESS2_VERTEX_PROJECT is set.
         """
-        e: dict[str, str] = {}
         if self.spec.kind == "claude_cli":
-            e.update(
-                {
-                    "CLAUDE_CODE_USE_VERTEX": "1",
-                    "ANTHROPIC_VERTEX_PROJECT_ID": self.project,
-                    "CLOUD_ML_REGION": self.region,
-                    "ANTHROPIC_MODEL": self.spec.model,
-                }
-            )
+            keep: frozenset[str] = frozenset()
         else:
+            keep = frozenset(_PROVIDER_KEYS.get(self.spec.model.split("/", 1)[0], ()))
+        drop = set(_SCRUB_NAMES) | _ALL_PROVIDER_KEYS
+        e = dict(os.environ)
+        for k in list(e):
+            if k.upper() in drop or any(fnmatch.fnmatchcase(k.upper(), p) for p in _SCRUB_PATTERNS):
+                if k not in keep:
+                    del e[k]
+        if self.spec.kind == "claude_cli":
+            e["ANTHROPIC_MODEL"] = self.spec.model
+            if self.project:
+                e.update(
+                    {
+                        "CLAUDE_CODE_USE_VERTEX": "1",
+                        "ANTHROPIC_VERTEX_PROJECT_ID": self.project,
+                        "CLOUD_ML_REGION": self.region,
+                    }
+                )
+        elif self.project:
             e.update(
                 {
                     "GOOGLE_VERTEX_PROJECT": self.project,

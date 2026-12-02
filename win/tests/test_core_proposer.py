@@ -19,7 +19,11 @@ Windows adaptation notes:
     - Tests verify JSON parsing and stdout handling functions.
 """
 
+import json
+import re
 from pathlib import Path
+
+import pytest
 
 from harness2.core.proposer import Proposer, ProposerError, Reply
 
@@ -125,6 +129,105 @@ class TestHelperFunctions:
         text, err = _opencode_stdout(lines)
         assert text == "hello"
         assert err == "bad"
+
+
+class TestHelpersAndEnv:
+    """Cache, audit, harvest helpers and the scrubbed child environment (WIN-PROP task 1)."""
+
+    def test_cached_hit_returns_reply(self, tmp_path):
+        (tmp_path / "lbl.k1.response.md").write_text("answer", encoding="utf-8")
+        r = Proposer(_spec(), audit_dir=tmp_path)._cached("lbl", "k1")
+        assert r is not None
+        assert r.ok and r.cached
+        assert r.text == "answer"
+        assert r.cost_usd == 0.0
+
+    def test_cached_blank_is_miss(self, tmp_path):
+        (tmp_path / "lbl.k1.response.md").write_text("  \n", encoding="utf-8")
+        assert Proposer(_spec(), audit_dir=tmp_path)._cached("lbl", "k1") is None
+
+    def test_cached_requires_workspace(self, tmp_path):
+        (tmp_path / "lbl.k1.response.md").write_text("answer", encoding="utf-8")
+        p = Proposer(_spec(), audit_dir=tmp_path)
+        assert p._cached("lbl", "k1", require_workspace=True) is None
+
+    def test_write_audit_files(self, tmp_path):
+        p = Proposer(_spec(model="test-model"), audit_dir=tmp_path)
+        r = Reply(
+            label="lbl", text="out", ok=True, cost_usd=0.02, attempts=1, channel="opencode"
+        )
+        p._write_audit(r, "mission text", "system text", "k1")
+        assert (tmp_path / "lbl.k1.mission.md").read_text(encoding="utf-8") == "mission text"
+        assert (tmp_path / "lbl.k1.system.md").read_text(encoding="utf-8") == "system text"
+        assert (tmp_path / "lbl.k1.response.md").read_text(encoding="utf-8") == "out"
+        meta = json.loads((tmp_path / "lbl.k1.meta.json").read_text(encoding="utf-8"))
+        assert meta["model"] == "test-model"
+        assert meta["attempts"] == 1
+        assert meta["cost_usd"] == 0.02
+
+    def test_label_sanitized_no_escape(self, tmp_path):
+        p = Proposer(_spec(), audit_dir=tmp_path)
+        paths = p._paths("../evil name:中文", "k1")
+        for key in ("mission", "system", "response", "meta", "workspace"):
+            f = paths[key]
+            assert f.parent == tmp_path
+            assert "/" not in f.name and "\\" not in f.name
+            assert re.fullmatch(r"[A-Za-z0-9_.\-]+", f.name)
+
+    def test_harvest_copies_tree(self, tmp_path):
+        audit = tmp_path / "audit"
+        sess = tmp_path / "sess"
+        (sess / "context" / "harness" / "sub").mkdir(parents=True)
+        (sess / "context" / "harness" / "sub" / "a.txt").write_text("v1", encoding="utf-8")
+        dest = Proposer(_spec(), audit_dir=audit)._harvest(sess, "context/harness", "lbl")
+        assert dest == audit / "lbl.workspace"
+        assert (dest / "sub" / "a.txt").read_text(encoding="utf-8") == "v1"
+
+    def test_harvest_missing_returns_none(self, tmp_path):
+        p = Proposer(_spec(), audit_dir=tmp_path / "audit")
+        assert p._harvest(tmp_path / "sess", "context/none", "lbl") is None
+
+    def test_env_claude_cli_strips_keys(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-value")
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key-value")
+        env = Proposer(_spec(kind="claude_cli")).env()
+        assert "ANTHROPIC_API_KEY" not in env
+        assert "OPENAI_API_KEY" not in env
+
+    def test_env_keeps_base_windows_vars(self, monkeypatch):
+        for name, value in {
+            "PATH": "C:\\bin",
+            "SystemRoot": "C:\\Windows",
+            "USERPROFILE": "C:\\Users\\t",
+            "TEMP": "C:\\Temp",
+        }.items():
+            monkeypatch.setenv(name, value)
+        for kind in ("claude_cli", "opencode"):
+            # Windows env names are case-insensitive; compare upper-cased keys.
+            env = {k.upper(): v for k, v in Proposer(_spec(kind=kind)).env().items()}
+            assert env["PATH"] == "C:\\bin"
+            assert env["SYSTEMROOT"] == "C:\\Windows"
+            assert env["USERPROFILE"] == "C:\\Users\\t"
+            assert env["TEMP"] == "C:\\Temp"
+
+    def test_env_no_vertex_by_default(self, monkeypatch):
+        monkeypatch.delenv("HARNESS2_VERTEX_PROJECT", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_USE_VERTEX", raising=False)
+        monkeypatch.delenv("ANTHROPIC_VERTEX_PROJECT_ID", raising=False)
+        env = Proposer(_spec(kind="claude_cli")).env()
+        assert "CLAUDE_CODE_USE_VERTEX" not in env
+        assert "ANTHROPIC_VERTEX_PROJECT_ID" not in env
+
+    def test_env_scrubs_token_and_api_key_patterns(self, monkeypatch):
+        monkeypatch.setenv("FOO_API_KEY", "test-value")
+        monkeypatch.setenv("BAR_SECRET", "test-value")
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-value")
+        monkeypatch.setenv("GITHUB_TOKEN", "test-value")
+        env = Proposer(_spec()).env()
+        assert "FOO_API_KEY" not in env
+        assert "BAR_SECRET" not in env
+        assert "ANTHROPIC_AUTH_TOKEN" not in env
+        assert env["GITHUB_TOKEN"] == "test-value"
 
 
 import pytest
