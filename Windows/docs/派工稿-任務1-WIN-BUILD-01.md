@@ -2,7 +2,7 @@
 
 # 派工稿：Windows 版 任務 1 WIN-BUILD-01 CMake 專案與 CTest
 
-狀態：**定案。** 老闆 2026-12-02 確認：「可以，照建議」（作者 luna、分支 feat/win-build-01）。等老闆開工令才開工。
+狀態：**暫停（老闆 2026-12-03 決定保留 win/）。任務 1 已做完並機器驗收通過，成果在分支 `feat/win-build-01`，不合回 develop。** 原狀態：定案。 老闆 2026-12-02 確認：「可以，照建議」（作者 luna、分支 feat/win-build-01）。等老闆開工令才開工。
 依據：`Windows/docs/計畫書-Windows版.md` v0.2.1（獨立審查第 2 輪 PASS，commit aa1b4f7）。
 
 ## 一句話

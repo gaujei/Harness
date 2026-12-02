@@ -8,7 +8,8 @@ Google Harness²（Recursive Agent Harnessing for an Open World，Apache-2.0）�
 |------|------|------|
 | `docs/` | 研究報告 01～06 章、受控存取介面計畫書（task-1.4） | 持續更新 |
 | `macOS/` | macOS 適應版（Python）：platform／cli／core／substrate 已移植，tests 待建 | 開發中 |
-| `Windows/` | Windows 適應版（C++ 改寫）：目前只有計畫書與目錄骨架 | 開案準備 |
+| `win/` | Windows 適應版（Python，由 macOS 衍生）：core／substrate／platform／tests | 開發中（目前在 `main`，待合進 develop） |
+| `Windows/` | 早先的 C++ 改寫案，老闆 2026-12-03 決定保留 `win/`，此案**暫停**；只留計畫書作紀錄 | 暫停 |
 | `AGENTS.md` | AI 接手規則、分支與審查流程 | — |
 
 ## 上游原始碼（唯讀）
@@ -25,4 +26,4 @@ Google Harness²（Recursive Agent Harnessing for an Open World，Apache-2.0）�
 
 1. 讀 `AGENTS.md`。
 2. 看 `docs/06-結論與下一步.md` 的子計畫表，找自己的任務。
-3. 平台版各有計畫書：`macOS/docs/開發計畫書.md`、`Windows/docs/計畫書-Windows版.md`。
+3. 平台版：`macOS/docs/開發計畫書.md`；Windows 版見 `win/README.md`。
