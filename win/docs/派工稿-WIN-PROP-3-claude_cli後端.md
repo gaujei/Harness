@@ -55,5 +55,8 @@
 - 10 列全過，附 pytest 輸出。改檔只在清單內，多改的列出。
 - 提交到 `feat/win-prop`，訊息開頭 `WIN-PROP-3:`，署名 Claude Haiku 5.5。**不推送。**
 
+## 輪次紀錄
+- 第 1 輪（luna，commit 3480fdf）：10 列全過，195 測試（整合窗重跑）。skip 旗標預設 False、無 shell=True。與上游差異 2 點留審查員看：UTF-8 加 errors=replace；rc≠0 且非 JSON 時 text 清空。→ 完成，待任務 1～4 合審。
+
 ## 重做規則（照總表）
 第 1 次沒過同人修；第 2 次換 sol；第 3 次停、找根因、交老闆。
