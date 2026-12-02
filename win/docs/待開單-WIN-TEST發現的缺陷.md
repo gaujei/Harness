@@ -1,0 +1,15 @@
+一般
+
+# 待開單：WIN-TEST 發現的缺陷與決定
+
+老闆 2026-12-03 決定：selection 備援成功後 `ok` 仍為 False 的現況**保留**（與上游一致），另開單處理。
+
+| 編號 | 缺陷 | 現況 | 處理 |
+|---|---|---|---|
+| D-1 | selection 備援成功仍 ok=False，judge 略過 | 特徵測試釘住 | 另開單，老闆決定要不要改 |
+| D-2 | ProposerError 造成備援時 error 寫「no delivered base artifact」，誤導 | 未寫測試 | 另開單 |
+| D-3 | runmark 非 dict marker 會 AttributeError | xfail strict | 另開單 |
+| D-4 | report.render 在 k=1 非 agg/seq 時 KeyError | xfail strict | 另開單 |
+| D-5 | Library entry_dir 反斜線逸出（Windows） | xfail strict | 另開單 |
+| D-6 | context.build 丟錯前已複製 marker、未清 dest | xfail strict | 另開單 |
+| D-7 | conftest 的 4 個 fixture 壞掉 | 測試不使用 | 另開單 |
