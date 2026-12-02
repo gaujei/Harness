@@ -14,7 +14,7 @@ pytest
 ## 注意
 
 - 尚未在實體 Windows 上驗證。
-- 模型別名已由 MLX 改為 GGUF 識別碼（`-gguf` 後綴、`@q4_k_m`），這些名稱是依命名慣例推得的預設值，需對照 LM Studio / Ollama 實際模型名確認。
+- 模型別名已改為 GGUF，對應的 Hugging Face repo 已確認存在且未設閘：`lmstudio-community/Qwen3.6-35B-A3B-GGUF`（`moe`/`35b`）、`lmstudio-community/Qwen3.8-27B-GGUF`（`27b`）。`o64`/`ollama` 使用 Ollama 的 `hf.co/…:Q4_K_M` 格式。LM Studio 載入後的實際模型 key 仍需在 Windows 上用 `lms ls` 對照。
 - Codex 與 bun 的執行檔在 Windows 上自動加 `.exe`，預設 Codex 路徑為 `%LOCALAPPDATA%\\codex-dist`。
 
 詳見 `docs/開發計畫書.md`。授權：Apache-2.0。

@@ -51,9 +51,9 @@ _DEFAULT_MODELS: dict[str, str] = {
 ALIAS_TO_ID: dict[str, str] = {
     "moe": "lmstudio-community/qwen3.6-35b-a3b-gguf",
     "35b": "lmstudio-community/qwen3.6-35b-a3b-gguf",
-    "27b": "qwen3.8-27b-gguf",
-    "o64": "local/qwen3.6-35b-a3b-gguf@q4_k_m",
-    "ollama": "local/qwen3.6-35b-a3b-gguf@q4_k_m",
+    "27b": "lmstudio-community/qwen3.8-27b-gguf",
+    "o64": "hf.co/lmstudio-community/Qwen3.6-35B-A3B-GGUF:Q4_K_M",
+    "ollama": "hf.co/lmstudio-community/Qwen3.6-35B-A3B-GGUF:Q4_K_M",
     "off": "",  # Special: unload all models
 }
 
