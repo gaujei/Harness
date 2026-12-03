@@ -2,7 +2,7 @@
 
 ### 計畫書：D-8 recursion 的 label 含 `../` 或反斜線時會寫到 work_dir 外面
 
-**版本**: v0.1.0（待獨立審查、待 JEV 定等級）
+**版本**: v0.2.0（第 1 輪 terra FAIL＝測試命令只寫一種；已補；第 2 輪 sol PASS；待 JEV 定等級）
 **日期**: 2026-12-04
 **依據**: `win/docs/待開單-WIN-TEST發現的缺陷.md` D-8；`win/tests/test_core_recursion_helpers.py::test_roll_label_cannot_escape_workdir`（2 個參數 `slash`、`backslash` 現為 xfail strict；反斜線只在 Windows 跑）。
 ## 老闆原話
@@ -37,7 +37,7 @@
 | 1-2 | 缺陷（Windows） | label `..\x` | 同上 | 移除 `backslash` 參數的 xfail |
 | 1-3 | 新增 | label `""`、`"."`、`".."` | `ValueError`，訊息含 label | `test_harness_dir_rejects_dot_labels` |
 | 1-4 | 不退步 | label `base`、`c1` | 路徑與修前相同 | `test_harness_dir_plain_label_unchanged`＋既有 recursion 測試全過 |
-| 1-5 | 全量 | 全部測試 | 336 passed, 0 xfailed（原 332/2：轉正 +2、新增 +2）；在沙箱外實跑並逐字貼數字 | 在 `win/` 執行 `PYTHONPATH=C:/Users/GauJei/AppData/Local/Programs/Python/Python312/Lib/site-packages python -m pytest tests -q` |
+| 1-5 | 全量 | 全部測試 | 336 passed, 0 xfailed（原 332/2：轉正 +2、新增 +2）；在沙箱外實跑並逐字貼數字 | 在 `win/` 執行。PowerShell：`$env:PYTHONPATH='C:\Users\GauJei\AppData\Local\Programs\Python\Python312\Lib\site-packages'; python -m pytest tests -q`；Git Bash：`PYTHONPATH=C:/Users/GauJei/AppData/Local/Programs/Python/Python312/Lib/site-packages python -m pytest tests -q`。基準 332 passed／2 xfailed 已由主持人在沙箱外於 develop 9d90d5a 實跑確認（唯讀審查員跑不了 pytest，不算數） |
 | 1-6 | 範圍 | diff | 只動上述 2 個檔；無 `shell=True`；5 處組路徑都已改用 `_harness_dir`（搜尋 `"harnesses" /` 無遺漏） | `git diff --stat`＋Grep |
 | 1-7 | 反向檢查 | 拿掉 `_harness_dir` 的替換與驗證 | 轉正與新增測試要變紅 | 審查員實際檢查並貼證據 |
 
