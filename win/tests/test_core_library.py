@@ -149,10 +149,6 @@ def test_library_add_rejects_grader_verdicts(tmp_path: Path, tree_body, why, exp
     assert not lib.entry_dir("task-x").exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT: backslash task_id escapes harnesses/ on Windows",
-)
 @pytest.mark.skipif(sys.platform != "win32", reason="backslash is a path separator only on Windows")
 def test_library_entry_dir_backslash_cannot_escape(tmp_path: Path):
     lib = Library(tmp_path / "lib", "dom", _surface())
@@ -161,6 +157,34 @@ def test_library_entry_dir_backslash_cannot_escape(tmp_path: Path):
     entry = lib.entry_dir("..\\evil").resolve()
 
     assert entry.is_relative_to(harnesses)
+
+
+def test_slug_backslash_replaced():
+    assert slug(r"a\b") == "a__b"
+
+
+def test_entry_dir_rejects_escapes(tmp_path: Path):
+    lib = Library(tmp_path / "lib", "dom", _surface())
+
+    task_ids = ["", ".", ".."]
+    if sys.platform == "win32":
+        drive = tmp_path.drive.rstrip(":").upper()
+        other_drive = "X" if drive != "X" else "W"
+        task_ids.append(f"{other_drive}:evil")
+
+    harnesses = lib.dir / "harnesses"
+    harnesses.mkdir(parents=True)
+    parent_file = lib.dir / "parent-marker.txt"
+    parent_file.write_text("keep", encoding="utf-8")
+
+    for task_id in task_ids:
+        with pytest.raises(ValueError, match="task_id"):
+            lib.entry_dir(task_id)
+
+    with pytest.raises(ValueError, match="task_id"):
+        lib.forget([".."])
+    assert harnesses.is_dir()
+    assert parent_file.is_file()
 
 
 def test_library_entry_dir_slash_stays_inside(tmp_path: Path):
