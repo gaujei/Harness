@@ -278,7 +278,7 @@ class Proposer:
 
         Raises subprocess.TimeoutExpired when the wall clock runs out (call() handles it).
         """
-        cli = shutil.which("claude") or "claude"
+        cli = _claude_path()
         cmd = [cli, "-p", "--output-format", "json", "--effort", self.spec.effort]
         if self.spec.skip_permissions:
             cmd.insert(1, "--dangerously-skip-permissions")
@@ -476,6 +476,27 @@ def _drop_workspace(paths: dict[str, Path] | None) -> None:
     """Remove a stale harvested workspace so a later cache read cannot serve it."""
     if paths:
         shutil.rmtree(paths["workspace"], ignore_errors=True)
+
+
+def _claude_path() -> str:
+    """The claude CLI to run: HARNESS2_CLAUDE_PATH if it is set, else `claude` on PATH.
+
+    Read at call time (not import time). The value is stripped and a matching pair of
+    surrounding double quotes is removed. A set value that is not a file (including a
+    directory) raises FileNotFoundError naming HARNESS2_CLAUDE_PATH; it does not fall back
+    to PATH, so a wrong setting is not hidden.
+    """
+    raw = (os.environ.get("HARNESS2_CLAUDE_PATH") or "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        raw = raw[1:-1]
+    if raw:
+        if Path(raw).is_file():
+            return raw
+        raise FileNotFoundError(
+            f"claude not found: HARNESS2_CLAUDE_PATH={raw} is not a file; set it to the "
+            "claude executable or unset it to use `claude` on PATH"
+        )
+    return shutil.which("claude") or "claude"
 
 
 def _bun_path() -> Path:

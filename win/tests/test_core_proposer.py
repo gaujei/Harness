@@ -698,3 +698,141 @@ class TestOpenCode:
         joined = " ".join(fake_bun.record()["argv"])
         for piece in ("& del", "%PATH%", "whoami", "boss"):
             assert piece not in joined
+
+
+# D-11: HARNESS2_CLAUDE_PATH selects the claude executable (WIN-FIX-D11). Only fake CLIs run.
+
+_CLAUDE_ENV = "HARNESS2_CLAUDE_PATH"
+
+
+def _cli_proposer(**kwargs):
+    return Proposer(_cli_spec(), attempts=1, **kwargs)
+
+
+def test_claude_path_env_used(monkeypatch, fake_cli, tmp_path):
+    from harness2.core.proposer import _claude_path
+
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    monkeypatch.setenv(_CLAUDE_ENV, str(FAKE_PY))
+    fake_cli.set(stdout=OK_JSON)
+    assert _claude_path() == str(FAKE_PY)
+    _cli_proposer()._claude_cli(tmp_path, "mission", "", 30)
+    assert fake_cli.cmds[-1][0] == str(FAKE_PY)
+
+
+def test_claude_path_falls_back_to_which(monkeypatch, fake_cli, tmp_path):
+    from harness2.core.proposer import _claude_path
+
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    fake_cli.use(FAKE_PY)
+    fake_cli.set(stdout=OK_JSON)
+    assert _claude_path() == str(FAKE_PY)
+    _cli_proposer()._claude_cli(tmp_path, "mission", "", 30)
+    assert fake_cli.cmds[-1][0] == str(FAKE_PY)
+
+
+def test_claude_path_env_missing_file_error(monkeypatch, fake_cli, tmp_path):
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    missing = str(tmp_path / "nope" / "claude.exe")
+    monkeypatch.setenv(_CLAUDE_ENV, missing)
+    with pytest.raises(ProposerError) as info:
+        _cli_proposer().call("mission", None, "lbl")
+    assert _CLAUDE_ENV in str(info.value)
+    assert missing in str(info.value)
+    assert fake_cli.cmds == []
+
+
+def test_claude_path_env_directory_error(monkeypatch, fake_cli, tmp_path):
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    folder = tmp_path / "claude_dir"
+    folder.mkdir()
+    monkeypatch.setenv(_CLAUDE_ENV, str(folder))
+    with pytest.raises(ProposerError) as info:
+        _cli_proposer().call("mission", None, "lbl")
+    assert _CLAUDE_ENV in str(info.value)
+    assert str(folder) in str(info.value)
+    assert fake_cli.cmds == []
+
+
+def test_claude_path_env_blank_ignored(monkeypatch, fake_cli, tmp_path):
+    from harness2.core.proposer import _claude_path
+
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    monkeypatch.setenv(_CLAUDE_ENV, "   ")
+    fake_cli.use(FAKE_PY)
+    fake_cli.set(stdout=OK_JSON)
+    assert _claude_path() == str(FAKE_PY)
+    _cli_proposer()._claude_cli(tmp_path, "mission", "", 30)
+    assert fake_cli.cmds[-1][0] == str(FAKE_PY)
+
+
+@pytest.mark.parametrize("ext", [".cmd", ".bat"])
+def test_claude_path_env_cmd_shim_still_stdin(monkeypatch, fake_cli, tmp_path, ext):
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    shim = tmp_path / f"claude{ext}"
+    shim.write_bytes(f'@python "{FAKE_PY}" %*\r\n'.encode("ascii"))
+    monkeypatch.setenv(_CLAUDE_ENV, str(shim))
+    fake_cli.set(stdout=OK_JSON)
+    system = 'rules" & echo pwned > marker.txt\n%PATH% line two'
+    mission = "do it"
+    out = _cli_proposer()._claude_cli(tmp_path, mission, system, 30)
+    assert out == ("ok", 0.02, "")
+    cmd = fake_cli.cmds[-1]
+    assert cmd[0] == str(shim)
+    assert cmd[cmd.index("--append-system-prompt") + 1] == (
+        "Follow the SYSTEM INSTRUCTIONS block at the top of the message."
+    )
+    for arg in cmd:
+        assert "pwned" not in arg and "%PATH%" not in arg
+    rec = fake_cli.record()
+    assert rec["stdin"] == f"# SYSTEM INSTRUCTIONS\n\n{system}\n\n# END\n\n{mission}"
+    assert not (tmp_path / "marker.txt").exists()
+
+
+def test_claude_path_env_quoted_value(monkeypatch, fake_cli, tmp_path):
+    from harness2.core.proposer import _claude_path
+
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    monkeypatch.setenv(_CLAUDE_ENV, f'  "{FAKE_PY}"  ')
+    fake_cli.set(stdout=OK_JSON)
+    assert _claude_path() == str(FAKE_PY)
+    _cli_proposer()._claude_cli(tmp_path, "mission", "", 30)
+    assert fake_cli.cmds[-1][0] == str(FAKE_PY)
+
+
+def test_claude_path_env_path_with_spaces(monkeypatch, fake_cli, tmp_path):
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    folder = tmp_path / "with space" / "bin dir"
+    folder.mkdir(parents=True)
+    spaced = folder / "fake claude.py"
+    shutil.copy(FAKE_PY, spaced)
+    monkeypatch.setenv(_CLAUDE_ENV, str(spaced))
+    fake_cli.set(stdout=OK_JSON)
+    _cli_proposer()._claude_cli(tmp_path, "mission", "", 30)
+    cmd = fake_cli.cmds[-1]
+    assert cmd[0] == str(spaced)
+    assert " " in cmd[0]
+
+
+def test_claude_path_env_keeps_scrub_and_no_shell(monkeypatch, fake_cli, tmp_path):
+    monkeypatch.delenv(_CLAUDE_ENV, raising=False)
+    monkeypatch.setenv(_CLAUDE_ENV, str(FAKE_PY))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-value")
+    fake_cli.set(stdout=OK_JSON)
+    seen_kwargs: list[dict] = []
+    seen_cmds: list[object] = []
+    inner_run = subprocess.run
+
+    def kwargs_spy(cmd, *args, **kwargs):
+        seen_cmds.append(cmd)
+        seen_kwargs.append(kwargs)
+        return inner_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", kwargs_spy)
+    _cli_proposer()._claude_cli(tmp_path, "mission", "", 30)
+    assert isinstance(seen_cmds[-1], list)
+    assert seen_kwargs[-1].get("shell") is not True
+    env = seen_kwargs[-1]["env"]
+    assert "ANTHROPIC_API_KEY" not in env
+    assert "OPENAI_API_KEY" not in env
