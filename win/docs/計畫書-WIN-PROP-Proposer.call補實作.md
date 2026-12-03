@@ -4,7 +4,7 @@
 
 **版本**: v0.2.0（開案稿，第 2 輪）
 **日期**: 2026-12-03
-**狀態**: 任務 1～4 完工（2026-12-03）。計畫書審查第 2 輪 PASS；程式審查（獨立實例 Sonnet）第 1 輪 FAIL（scrub 清單少六名）→ 任務 1 第 2 輪修正 → 第 2 輪 PASS；合回 develop。任務 5 實機冒煙待老闆同意。老闆決定 skip_permissions **預設關**。計畫通過不代表程式已實作或功能已放行。
+**狀態**: 任務 1～4 完工（2026-12-03）。計畫書審查第 2 輪 PASS；程式審查（獨立實例 Sonnet）第 1 輪 FAIL（scrub 清單少六名）→ 任務 1 第 2 輪修正 → 第 2 輪 PASS；合回 develop。任務 5 實機冒煙已通過（2026-12-03，見文末紀錄）。老闆決定 skip_permissions **預設關**。計畫通過不代表程式已實作或功能已放行。
 **依據**: `win/docs/開發計畫書.md` §1.3「`Proposer.call()` 仍是 stub…端到端流程目前無法執行」；上游 `harness2C++/core/proposer.py`（唯讀，commit 6868817）。
 
 ## 老闆原話
@@ -183,3 +183,12 @@ Windows 特別點：`claude` 在 PATH 是 `claude.cmd`，`shutil.which("claude")
 - 已知且不擋（交老闆知情）：`GH_TOKEN` 上游會刪、win 版目前與 `GITHUB_TOKEN` 同樣保留，待老闆決定；非內建 provider 的 `*_API_KEY`（OpenRouter 等）會被刪；守門夾具只擋 PATH 查詢；skip 預設關，`claude -p` 不能自行寫檔，需要的呼叫方自行設 `skip_permissions=True`；lint 無工具。
 - 未做：任務 5 實機冒煙（會呼叫真 claude、可能計費，等老闆同意）。
 
+
+---
+
+## 任務 5 實機冒煙紀錄（2026-12-03，老闆授權「B 煙霧測試」）
+- 環境：PowerShell、`~\.local\bin\claude.exe` 放 PATH 最前、模型 `claude-haiku-4-5`、`skip_permissions=False`、timeout 120。
+- 5-1 **通過**：`Reply.ok=True`，text=`PONG`，1 次嘗試，8.0 秒，cost_usd 0.072328（API 估算，訂閱制不一定實扣）；稽核檔 mission／response／meta 三個都在 `win/.harness2-audit/`，meta 記 `skip_permissions: false`。
+- 5-2 **通過**：`timeout=1` → `ProposerError: … timeout after 1s`。
+- 環境注意：Git Bash 看不到老闆的 claude 登入（`loggedIn: false`），PowerShell 看得到；跑真 claude 請用 PowerShell。
+- 待開單 D-11：`shutil.which("claude")` 在這台先找到 `AppData\Roaming\npm\claude.cmd`（桌面版啟動殼，報 rc 9009 找不到 CLI）。建議加環境變數指定 claude 路徑（例如 `HARNESS2_CLAUDE_PATH`）。

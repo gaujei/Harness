@@ -45,3 +45,6 @@ docs/task-1.4-*
 
 # demo / local runs
 runs/
+
+# Proposer audit trail (WIN-PROP smoke)
+.harness2-audit/
