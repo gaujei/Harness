@@ -134,30 +134,20 @@ def sample_bench_spec(make_bench_spec):
 
 
 @pytest.fixture
-def sample_runmark():
+def sample_runmark(tmp_path: Path):
     """Create a sample RunMark for testing."""
-    from harness2.core.runmark import RunMark
+    from harness2.core.runmark import mark_complete, read_mark
 
-    return RunMark(
-        task_id="test-task-001",
-        run_id="run-001",
-        created_at="2026-01-01T00:00:00Z",
-        status="pending",
-    )
+    mark_complete(tmp_path, run_id="run-001")
+    return read_mark(tmp_path)
 
 
 @pytest.fixture
 def sample_ledger_entry():
     """Create a sample Ledger entry for testing."""
-    from harness2.core.ledger import LedgerEntry
+    from harness2.core.ledger import Entry
 
-    return LedgerEntry(
-        task_id="test-task-001",
-        run_id="run-001",
-        timestamp="2026-01-01T00:00:00Z",
-        event_type="task_started",
-        data={"message": "Test task started"},
-    )
+    return Entry("rollout", "base", 0.0, False, 1)
 
 
 @pytest.fixture
@@ -220,11 +210,12 @@ def sample_judged_row():
         task_id="test-task-001",
         mode="agg",
         k=1,
+        label="agg1",
         run_id="run-001",
-        score=1.0,
+        chosen_is_base=False,
         n_passed=1,
         n_criteria=1,
-        graded=True,
+        all_pass=True,
     )
 
 
@@ -242,18 +233,6 @@ def sample_selection_record():
 @pytest.fixture
 def sample_summary():
     """Create a sample task summary for testing."""
-    return {
-        "task_id": "test-task-001",
-        "selections": {
-            "agg": {
-                "task_id": "test-task-001",
-                "run_id": "run-001",
-                "selected_at": "2026-01-01T00:00:00Z",
-                "score": 1.0,
-            }
-        },
-        "stages": [
-            {"name": "proposer", "usd": 0.1},
-            {"name": "improver", "usd": 0.2},
-        ],
-    }
+    from harness2.core.report import Summary
+
+    return Summary(mode="agg", k=1, n=1, score=100.0, all_pass=100.0, usd=0.3)
