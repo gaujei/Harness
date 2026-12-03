@@ -119,6 +119,35 @@ def build(
     recorded as a stage error; only the trajectory and deliverable readers are caught,
     because their failure is itself evidence.
     """
+    try:
+        return _build(
+            dest,
+            adapter,
+            task_id,
+            rollouts,
+            harness_dir=harness_dir,
+            library_dir=library_dir,
+            pool=pool,
+            decisions=decisions,
+            obs_trunc=obs_trunc,
+        )
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def _build(
+    dest: Path | str,
+    adapter: BenchmarkAdapter,
+    task_id: str,
+    rollouts: Sequence[RunView] = (),
+    *,
+    harness_dir: Path | None = None,
+    library_dir: Path | None = None,
+    pool: Sequence[tuple[str, Path, RunView | None]] = (),
+    decisions: Mapping[str, str] | None = None,
+    obs_trunc: int | None = None,
+) -> ContextTree:
     dest = Path(dest)
 
     if dest.exists():
