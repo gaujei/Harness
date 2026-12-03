@@ -240,10 +240,6 @@ def test_is_complete_missing_corrupt_version(tmp_path):
     assert "reusable" in why_not(ok)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT: is_complete/why_not raise AttributeError when marker JSON is not an object",
-)
 @pytest.mark.parametrize("content", ["[1]", '"x"', "123"])
 def test_is_complete_non_dict_marker(tmp_path, content):
     # Expected behaviour: a non-object marker is treated as "not complete", no exception.
