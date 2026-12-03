@@ -236,11 +236,6 @@ def test_sequential_bad_edit_stage_falls_back(tmp_path: Path) -> None:
     res.ledger.assert_identity()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT: a grader marker in a failed stage's error text poisons later steps through "
-    "the decisions evidence, so c1 and c2 fall back with could not build evidence",
-)
 def test_sequential_grader_marker_does_not_poison_followups(tmp_path: Path) -> None:
     res = _run(tmp_path, 2, FakeProposer({"inv1": _bad_marker_tree()}))
     c1 = _stage(res, "c1")

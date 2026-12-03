@@ -14,5 +14,5 @@
 | D-6 | context.build 丟錯前已複製 marker、未清 dest | xfail strict | 另開單 |
 | D-7 | conftest 的 4 個 fixture 壞掉 | 測試不使用 | 另開單 |
 | D-8 | recursion._roll 的 label 含 ../ 或反斜線會寫到 work_dir 外層（加固；label 目前為內部產生，風險低） | xfail strict | 另開單 |
-| D-9 | 評分者 marker 進入 stage 錯誤訊息後污染後續 composition（agg1 報 could not build evidence） | xfail strict | 另開單 |
-| D-10 | run_sequential 同 D-9：grader marker 進 decisions 污染後續 c1、c2（與 D-9 同根因，一起修） | xfail strict | 與 D-9 併單 |
+| D-9 | 評分者 marker 進入 stage 錯誤訊息後污染後續 composition（agg1 報 could not build evidence） | xfail strict | 已修（WIN-FIX-D9D10，審查 PASS） |
+| D-10 | run_sequential 同 D-9：grader marker 進 decisions 污染後續 c1、c2（與 D-9 同根因，一起修） | xfail strict | 已修（WIN-FIX-D9D10，審查 PASS） |

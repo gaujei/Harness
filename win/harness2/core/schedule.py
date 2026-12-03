@@ -624,7 +624,7 @@ def _run_one_mode(
                 adapter=adapter,
                 prop=selector,
                 work_dir=work_dir,
-                decisions={stage.label: stage.notes or stage.error for stage in r.stages},
+                decisions={stage.label: recursion.decision_text(stage) for stage in r.stages},
             )
         finally:
             res.selections[mode] = sel.to_dict()

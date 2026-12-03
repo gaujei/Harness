@@ -4,7 +4,7 @@
 
 **版本**: v0.2.0（草稿，第 2 輪）
 **日期**: 2026-12-03
-**狀態**: 第 1 輪獨立審查 FAIL（漏 `schedule.py` 第 4 處、測試數算錯、格式缺段）→ 本版已修，待第 2 輪審查。老闆未確認前不改任何正式程式。
+**狀態**: 第 2 輪審查 PASS，老闆確認開工（2026-12-03）。
 **依據**: `win/docs/待開單-WIN-TEST發現的缺陷.md` D-9、D-10；測試 `test_parallel_grader_marker_does_not_poison_followups`、`test_sequential_grader_marker_does_not_poison_followups`（目前 xfail strict）。
 
 ## 老闆原話
@@ -68,4 +68,4 @@
 - 結果用卡片格式（範本-老闆卡片報告.md）。
 
 ## 待老闆確認
-- [ ] 計畫審查 PASS 後，老闆確認開工
+- [x] 老闆 2026-12-03「開工」（第 2 輪審查 PASS 後；作者 luna，分支 fix/win-d9d10）
