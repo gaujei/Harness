@@ -20,9 +20,9 @@ macOS adaptation notes:
     - `prompts` imported from `prompts.py` (CORE-PROMPTS-01).
     - `tree` imported from `tree.py` (CORE-TREE-01/02).
     - `Ledger` imported from `ledger.py` (CORE-LEDGER-01).
-    - `Proposer`, `ProposerError` imported from `proposer.py` (CORE-PROPOSER-01, stubbed call()).
+    - `Proposer`, `ProposerError` imported from `proposer.py` (CORE-PROPOSER-01).
     - `BenchmarkAdapter`, `RunView`, `resolve_prompts` from `spec.py` (CORE-SPEC-01).
-    - Google Cloud `config` replaced with macOS-compatible defaults.
+    - Tunables (TRANSPORT_ATTEMPTS, PHASE_WIDTH) are module constants, not read from config.
     - No platform-specific changes; pure Python logic with file I/O.
 
 Each mode schedules 4k rollouts and 3k improvement stages, including shared base

@@ -17,11 +17,11 @@
 Windows adaptation notes:
     - Fully ported from upstream (Google LLC).
     - `library` imported from `library.py` (CORE-LIBRARY-01).
-    - `recursion` imported from `recursion.py` (stubbed on Windows — not yet ported).
+    - `recursion` imported from `recursion.py`.
     - `runmark` imported from `runmark.py` (CORE-RUNMARK-01).
     - `selection` imported from `selection.py` (CORE-SELECTION-01).
     - `tree` imported from `tree.py` (CORE-TREE-01/02).
-    - `Proposer` imported from `proposer.py` (CORE-PROPOSER-01, stubbed call()).
+    - `Proposer` imported from `proposer.py` (CORE-PROPOSER-01).
     - `BenchmarkAdapter`, `RunView` from `spec.py` (CORE-SPEC-01).
     - summary.json locking uses `msvcrt.locking()` on Windows (`fcntl.flock()` on POSIX).
     - No platform-specific changes; pure Python logic with file I/O.
