@@ -28,7 +28,7 @@
 | 1-1 | 缺陷 | k=1：agg + foo 兩筆有分數 | 不丟例外；輸出不含 `NOTE  at k=1` | 移除該測試 xfail 標記，加 `assert "NOTE" not in out` |
 | 1-2 | 不退步 | k=1：agg + seq | 仍含 NOTE 與 noise floor 差距 | 既有測試維持通過 |
 | 1-2b | 不擴大 | k=1：agg + seq + foo 三筆有分數 | 不丟例外；輸出不含 `NOTE  at k=1`（同修前） | 新增測試 `test_render_three_modes_at_k1_no_note` |
-| 1-3 | 全量 | 全部測試 | 324 passed, 7 xfailed（xfail 轉正 +1、新增 1 測試 +1） | `PYTHONPATH=…site-packages python -m pytest tests -q`（在 win/） |
+| 1-3 | 全量 | 全部測試 | 324 passed, 7 xfailed（xfail 轉正 +1、新增 1 測試 +1） | 在 `win/` 執行 `PYTHONPATH=C:/Users/GauJei/AppData/Local/Programs/Python/Python312/Lib/site-packages python -m pytest tests -q`；算式：原 322 passed + 8 xfailed → xfail 轉正 323/7 → 再加 1 新測試 324/7 |
 | 1-4 | 範圍 | diff | 只動上述 2 個檔；`harness2` 只動 report.py 1 行；無 `shell=True` | `git diff --stat` |
 
 ## 流程
