@@ -126,7 +126,7 @@ def render(summaries: Sequence[Summary], *, title: str = "", bench: str = "") ->
         lines.append(s.line(bench))
 
     at1 = {s.mode: s for s in summaries if s.k == 1 and s.score is not None}
-    if len(at1) == 2:
+    if set(at1) == {"agg", "seq"}:
         gap = abs(at1["agg"].score - at1["seq"].score)
         lines += [
             "",

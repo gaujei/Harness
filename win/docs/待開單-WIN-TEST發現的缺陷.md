@@ -9,7 +9,7 @@
 | D-1 | selection 備援成功仍 ok=False，judge 略過 | 特徵測試釘住 | 另開單，老闆決定要不要改 |
 | D-2 | ProposerError 造成備援時 error 寫「no delivered base artifact」，誤導 | 未寫測試 | 另開單 |
 | D-3 | runmark 非 dict marker 會 AttributeError | xfail strict | 另開單 |
-| D-4 | report.render 在 k=1 非 agg/seq 時 KeyError | xfail strict | 另開單 |
+| D-4 | report.render 在 k=1 非 agg/seq 時 KeyError | xfail strict | 已修（fix/win-d4，sol 審查 PASS） |
 | D-5 | Library entry_dir 反斜線逸出（Windows） | xfail strict | 另開單 |
 | D-6 | context.build 丟錯前已複製 marker、未清 dest | xfail strict | 另開單 |
 | D-7 | conftest 的 4 個 fixture 壞掉 | 測試不使用 | 已修（fix/win-conftest-fixtures，sol 審查 PASS） |
