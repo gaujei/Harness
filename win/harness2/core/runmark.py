@@ -129,7 +129,8 @@ def mark_complete(
 
 def read_mark(where: Path) -> dict | None:
     try:
-        return json.loads((Path(where) / MARK).read_text())
+        mark = json.loads((Path(where) / MARK).read_text())
+        return mark if isinstance(mark, dict) else None
     except Exception:
         return None
 
