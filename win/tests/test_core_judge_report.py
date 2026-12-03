@@ -309,10 +309,6 @@ def test_render_notes_and_warnings():
     assert i_agg1 < i_seq1 < i_agg2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT: render KeyError when k=1 has two modes that are not agg/seq",
-)
 def test_render_unknown_mode_at_k1():
     # Two modes at k=1 that are not both agg/seq: render should not raise.
     summaries = [
@@ -321,6 +317,18 @@ def test_render_unknown_mode_at_k1():
     ]
     out = render(summaries)
     assert isinstance(out, str)
+    assert "NOTE" not in out
+
+
+def test_render_three_modes_at_k1_no_note():
+    summaries = [
+        Summary(mode="agg", k=1, n=1, score=1.0, all_pass=100.0),
+        Summary(mode="seq", k=1, n=1, score=2.0, all_pass=100.0),
+        Summary(mode="foo", k=1, n=1, score=3.0, all_pass=100.0),
+    ]
+    out = render(summaries)
+    assert isinstance(out, str)
+    assert "NOTE  at k=1" not in out
 
 
 def test_summarise_non_dict_raw():
