@@ -18,11 +18,11 @@ macOS adaptation notes:
     - Fully ported from upstream (Google LLC).
     - `ChannelSpec` imported from `spec.py` (CORE-SPEC-01).
     - Google Cloud Vertex API calls removed; not supported on macOS (upstream-only).
-    - `_claude_cli()` stubbed: raises NotImplementedError (PR-07).
+    - `_claude_cli()` raises NotImplementedError; only the `opencode` channel runs (PR-07).
     - Helper functions (_parse_json, _opencode_stdout, _call_fingerprint) fully ported.
 
-OpenCode reads output/answer.md or the final message; the Claude CLI reads the
-final message. Prompts use stdin, and empty replies raise an error.
+OpenCode reads output/answer.md or the final message. The prompt is passed as the final
+argv element, not on stdin, and empty replies raise an error.
 """
 
 from __future__ import annotations
@@ -254,7 +254,7 @@ class Proposer:
     def _claude_cli(
         self, cwd: Path, mission: str, system: str, wall: int
     ) -> tuple[str, float, str]:
-        """Stubbed on macOS. Raises NotImplementedError."""
+        """Not supported on macOS; only OpenCode runs. Raises NotImplementedError."""
         raise NotImplementedError("_claude_cli is stubbed on macOS")
 
     def _opencode(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
