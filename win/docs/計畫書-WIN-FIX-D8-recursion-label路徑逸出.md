@@ -2,7 +2,7 @@
 
 ### 計畫書：D-8 recursion 的 label 含 `../` 或反斜線時會寫到 work_dir 外面
 
-**版本**: v0.3.0（JEV-20261204-019 確認 D2、作者 terra、審查全新 sol，作者 30／60 分、審查 20／40 分；要求補 a–d 四點，已補；待重審）
+**版本**: v0.3.0（JEV-20261204-019 確認 D2、作者 terra、審查全新 sol，作者 30／60 分、審查 20／40 分；要求補 a–d 四點，已補；第 3 輪 sol 抓出 tree=None 漏驗，已補；待重審）
 **日期**: 2026-12-04
 **依據**: `win/docs/待開單-WIN-TEST發現的缺陷.md` D-8；`win/tests/test_core_recursion_helpers.py::test_roll_label_cannot_escape_workdir`（2 個參數 `slash`、`backslash` 現為 xfail strict；反斜線只在 Windows 跑）。
 ## 老闆原話
@@ -21,11 +21,12 @@
 3. 結果若是 `""`、`"."`、`".."`，丟 `ValueError`（訊息含 label）。
 4. 回傳 `work_dir / "harnesses" / 換過的名稱`。
 把上述 5 處組路徑的地方都改用它（第 400 行的固定字串 `"base"` 不動）。label 本身（記帳、`run_id_of`、RunView.label）**不改**，只改磁碟路徑名；一般 label（`base`、`c1`、`agg1`…）的路徑完全不變。
+`_roll` 一開始就**無條件**呼叫 `_harness_dir`（即使 `tree is None` 不寫檔也要驗證），壞 label 一律丟錯，不因為沒寫檔而放過。新增測試 `test_roll_rejects_bad_label_without_tree`：`tree=None`、label `".."` 時 `_roll` 丟 ValueError（共 5 個新測試，數字見 1-5）。
 `_roll` 對壞 label 丟 `ValueError`：這是程式錯誤，不是「死掉的 rollout」，沿用既有原則（adapter／程式 bug 會 raise，不吞）。
 
 ## 已知取捨（寫明接受）
 - **撞名：** `/`、`\`、`:` 都換成 `__`，所以 `a/b`、`a\b`、`a:b` 與字面的 `a__b` 會對到同一個磁碟目錄。接受：label 由內部產生且彼此不同（`base`、`c1`、`agg1`…），不會同時出現；用測試 `test_harness_dir_collision_is_known` 把這個行為釘住（`a/b` 與 `a__b` 的路徑相同），日後改動才會被看見。
-- **接受（不處理，列範圍外）：** 結尾的點或空白（Windows 會自動去掉，如 `c1.`）、超長 label（超過系統路徑上限時，`write_tree` 丟 OSError，直接往上拋，不吞）、Windows 保留名稱（CON、NUL 作為完整名稱等）。
+- **接受（不處理，列範圍外；JEV-019 c 點允許列範圍外，故不要求測試）：** 結尾的點或空白（Windows 會自動去掉，如 `c1.`）、超長 label（超過系統路徑上限時，`write_tree` 丟 OSError，直接往上拋，不吞）、Windows 保留名稱（CON、NUL 作為完整名稱等）。
 
 ## 範圍外
 不改 label 的產生方式、不改 `Ledger`、不動 macOS、不推 main；以及上面「接受（不處理）」那幾項。
@@ -42,9 +43,10 @@
 | 1-2 | 缺陷（Windows） | label `..\x` | 同上 | 移除 `backslash` 參數的 xfail |
 | 1-3 | 新增 | label `""`、`"."`、`".."`、含 NUL | `ValueError`，訊息含 label | `test_harness_dir_rejects_bad_labels` |
 | 1-3b | 新增 | 絕對路徑與磁碟機相對 label（`/abs/x`；Windows：`C:\abs\x`、`C:x`、`D:x`） | 路徑在 `work_dir/harnesses` 之內，不丟掉前綴 | `test_harness_dir_absolute_and_drive_labels_stay_inside` |
+| 1-3d | 新增 | `_roll(tree=None, label="..")` | `ValueError` | `test_roll_rejects_bad_label_without_tree` |
 | 1-3c | 新增 | `a/b` 對 `a__b` | 同一路徑（已知取捨，釘住） | `test_harness_dir_collision_is_known` |
 | 1-4 | 不退步 | label `base`、`c1` | 路徑與修前相同 | `test_harness_dir_plain_label_unchanged`＋既有 recursion 測試全過 |
-| 1-5 | 全量 | 全部測試 | 338 passed, 0 xfailed（原 332/2：轉正 +2、新增 4 個測試 +4；Windows 上跑，非 Windows 的 `C:` 項目在測試內以 `sys.platform` 條件加入，不用 skipif，數量不變）；在沙箱外實跑並逐字貼數字 | 在 `win/` 執行。PowerShell：`$env:PYTHONPATH='C:\Users\GauJei\AppData\Local\Programs\Python\Python312\Lib\site-packages'; python -m pytest tests -q`；Git Bash：`PYTHONPATH=C:/Users/GauJei/AppData/Local/Programs/Python/Python312/Lib/site-packages python -m pytest tests -q`。基準 332 passed／2 xfailed 已由主持人在沙箱外於 develop 9d90d5a 實跑確認（唯讀審查員跑不了 pytest，不算數） |
+| 1-5 | 全量 | 全部測試 | 339 passed, 0 xfailed（原 332/2：轉正 +2、新增 5 個測試 +5；Windows 上跑，非 Windows 的 `C:` 項目在測試內以 `sys.platform` 條件加入，不用 skipif，數量不變）；在沙箱外實跑並逐字貼數字 | 在 `win/` 執行。PowerShell：`$env:PYTHONPATH='C:\Users\GauJei\AppData\Local\Programs\Python\Python312\Lib\site-packages'; python -m pytest tests -q`；Git Bash：`PYTHONPATH=C:/Users/GauJei/AppData/Local/Programs/Python/Python312/Lib/site-packages python -m pytest tests -q`。基準 332 passed／2 xfailed 已由主持人在沙箱外於 develop 9d90d5a 實跑確認（唯讀審查員跑不了 pytest，不算數） |
 | 1-6 | 範圍 | diff | 只動上述 2 個檔；無 `shell=True`；5 處組路徑都已改用 `_harness_dir`（搜尋 `"harnesses" /` 無遺漏） | `git diff --stat`＋Grep |
 | 1-7 | 反向檢查 | 拿掉 `_harness_dir` 的替換與驗證 | 轉正與新增測試要變紅（撞名測試④除外，它釘的是換名行為，拿掉換名會失敗） | 審查員實際檢查並貼證據 |
 
