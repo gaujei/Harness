@@ -10,7 +10,7 @@
 | D-2 | ProposerError 造成備援時 error 寫「no delivered base artifact」，誤導 | 現有測試已釘住 | 結案：非缺陷（老闆 2026-12-03 同意；訊息只在池中無 base 時出現，且附真正原因） |
 | D-3 | runmark 非 dict marker 會 AttributeError | xfail strict | 已修（fix/win-d3，sol 審查 PASS） |
 | D-4 | report.render 在 k=1 非 agg/seq 時 KeyError | xfail strict | 已修（fix/win-d4，sol 審查 PASS） |
-| D-5 | Library entry_dir 反斜線逸出（Windows） | xfail strict | 另開單 |
+| D-5 | Library entry_dir 反斜線逸出（Windows） | xfail strict | 已修（fix/win-d5，sol 審查 PASS） |
 | D-6 | context.build 丟錯前已複製 marker、未清 dest | xfail strict | 另開單 |
 | D-7 | conftest 的 4 個 fixture 壞掉 | 測試不使用 | 已修（fix/win-conftest-fixtures，sol 審查 PASS） |
 | D-8 | recursion._roll 的 label 含 ../ 或反斜線會寫到 work_dir 外層（加固；label 目前為內部產生，風險低） | xfail strict | 另開單 |
