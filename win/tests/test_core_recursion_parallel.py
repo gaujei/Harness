@@ -200,11 +200,6 @@ def test_parallel_grader_marker_stage_falls_back(tmp_path: Path) -> None:
     assert not any("pass_rate" in body for body in res.trees["inv1"].values())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT: a grader marker in a failed stage's error text poisons later compositions "
-    "through the decisions evidence, so agg1 falls back with could not build evidence",
-)
 def test_parallel_grader_marker_does_not_poison_followups(tmp_path: Path) -> None:
     bad = {
         "AGENTS.md": "base\n",

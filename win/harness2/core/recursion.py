@@ -66,6 +66,19 @@ class Stage:
     execution_failed: bool = False
 
 
+def decision_text(stage: Stage) -> str:
+    """Decision evidence for a stage: notes or error, with grader-verdict markers redacted.
+
+    A failed stage's error text can quote a grader marker; passing that raw text on as
+    `decisions` makes later compositions fall back. Redacting here keeps the marker out of
+    the evidence while `context`'s marker scan stays as it is.
+    """
+    text = stage.notes or stage.error
+    for marker in context.GRADER_VERDICT_MARKERS:
+        text = text.replace(marker, "[redacted]")
+    return text
+
+
 @dataclass
 class ModeResult:
     mode: str
@@ -443,7 +456,7 @@ def run_parallel(
                     harness_dir=base_dir,
                     library_dir=library_dir,
                     pool=pool_ev,
-                    decisions={stage.label: stage.notes or stage.error for stage in stages},
+                    decisions={stage.label: decision_text(stage) for stage in stages},
                 ),
                 agg_specs,
             )
@@ -526,7 +539,7 @@ def run_sequential(
                         library_dir=library_dir,
                         pool=list(history),
                         decisions={
-                            stage.label: stage.notes or stage.error for stage in result.stages
+                            stage.label: decision_text(stage) for stage in result.stages
                         },
                     ),
                     specs,
@@ -572,7 +585,7 @@ def run_sequential(
             harness_dir=current_dir,
             library_dir=library_dir,
             pool=round_pool,
-            decisions={stage.label: stage.notes or stage.error for stage in result.stages},
+            decisions={stage.label: decision_text(stage) for stage in result.stages},
         )
         _record_sessions(ledger, [comp])
         result.stages.append(comp)
