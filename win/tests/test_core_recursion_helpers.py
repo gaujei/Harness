@@ -268,31 +268,48 @@ def test_run_mode_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(calls) == 2
 
 
-# Labels are internal (inv1, agg1), not external input: this is a hardening expectation, not a
-# regression. Both variants are DEFECT xfail(strict) because the current code writes outside
-# work_dir/harnesses/. The backslash form only escapes on Windows, so it is skipped elsewhere.
+def test_harness_dir_rejects_bad_labels(tmp_path: Path) -> None:
+    for label in ("", ".", "..", "bad\x00label"):
+        with pytest.raises(ValueError, match="label"):
+            R._harness_dir(tmp_path, label)
+
+
+def test_harness_dir_plain_label_unchanged(tmp_path: Path) -> None:
+    for label in ("base", "c1"):
+        assert R._harness_dir(tmp_path, label) == tmp_path / "harnesses" / label
+
+
+def test_harness_dir_absolute_and_drive_labels_stay_inside(tmp_path: Path) -> None:
+    root = (tmp_path / "harnesses").resolve()
+    for label in ("/abs/x", r"C:\abs\x", "C:x", "D:x"):
+        assert R._harness_dir(tmp_path, label).resolve().is_relative_to(root)
+
+
+def test_harness_dir_collision_is_known(tmp_path: Path) -> None:
+    assert R._harness_dir(tmp_path, "a/b") == R._harness_dir(tmp_path, "a__b")
+
+
+def test_roll_rejects_bad_label_without_tree(tmp_path: Path) -> None:
+    adapter = _adapter(tmp_path)
+    work = tmp_path / "work"
+    led = Ledger(mode="agg", task_id="t1", k=1)
+    with pytest.raises(ValueError, match="label"):
+        R._roll(adapter, led, "t1", "..", None, _run_id, work)
+
+
+# Labels are internal (inv1, agg1), not external input. Both separator variants are now
+# contained under work_dir/harnesses/. The backslash form is only a separator on Windows.
 @pytest.mark.parametrize(
     "label",
     [
         pytest.param(
             "..\\x",
-            marks=[
-                pytest.mark.skipif(sys.platform != "win32", reason="backslash is a Windows separator"),
-                pytest.mark.xfail(
-                    strict=True,
-                    reason="DEFECT: backslash label escapes work_dir/harnesses on Windows",
-                ),
-            ],
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="backslash is a Windows separator"
+            ),
             id="backslash",
         ),
-        pytest.param(
-            "../x",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="DEFECT: slash label escapes work_dir/harnesses (writes work_dir/x)",
-            ),
-            id="slash",
-        ),
+        pytest.param("../x", id="slash"),
     ],
 )
 def test_roll_label_cannot_escape_workdir(tmp_path: Path, label: str) -> None:
