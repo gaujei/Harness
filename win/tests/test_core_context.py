@@ -215,10 +215,6 @@ def test_context_build_marker_in_harness_raises(tmp_path, make_bench_spec):
         build(tmp_path / "dest", adapter, "t1", harness_dir=harness)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT: build copies the marked file into dest before the tripwire raises and does not clean up",
-)
 def test_context_build_marker_leaves_no_copy(tmp_path, make_bench_spec):
     adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
     harness = tmp_path / "harness"
@@ -230,6 +226,20 @@ def test_context_build_marker_leaves_no_copy(tmp_path, make_bench_spec):
 
     # Correct behaviour: the refused file must not be left behind in dest.
     assert not (dest / "harness" / "SKILL.md").exists()
+
+
+def test_context_build_cleans_dest_on_other_error(tmp_path, make_bench_spec):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+
+    def raise_runtime_error(task_id):
+        raise RuntimeError("forced build failure")
+
+    adapter.task_prompt = raise_runtime_error
+    dest = tmp_path / "dest"
+    with pytest.raises(RuntimeError, match="forced build failure"):
+        build(dest, adapter, "t1")
+
+    assert not dest.exists()
 
 
 # ---------------------------------------------------------------------------------------
