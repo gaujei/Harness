@@ -14,8 +14,9 @@
 
 """Benchmark task discovery, execution, and grading.
 
-macOS adaptation notes:
-    - Stub module: benchmark modules (jobbench, wb_render, lab, tasks, etc.)
-      are not yet ported on macOS. Full benchmark integration will be added
-      when substrate adapters (OpencodeSubstrate, CodexSubstrate) are wired up.
+macOS adaptation notes (BENCH-B, simplified port):
+    - Supported path: `demo.DemoAdapter`, a self-contained ledger task.
+    - jobbench, lab and workbuddy are upstream-only: they need the upstream `dataset/`
+      tree, which this repo does not ship. They import cleanly but are not run on macOS.
+    - tasks.py, wb_render.py and jb_opencode_runner.py are kept as-is.
 """

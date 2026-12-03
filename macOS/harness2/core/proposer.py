@@ -17,12 +17,12 @@
 macOS adaptation notes:
     - Fully ported from upstream (Google LLC).
     - `ChannelSpec` imported from `spec.py` (CORE-SPEC-01).
-    - Google Cloud Vertex API calls replaced with macOS-compatible stubs.
-    - `Proposer.call()` stubbed: returns placeholder Reply until adapter integration.
+    - Google Cloud Vertex API calls removed; not supported on macOS (upstream-only).
+    - `_claude_cli()` raises NotImplementedError; only the `opencode` channel runs (PR-07).
     - Helper functions (_parse_json, _opencode_stdout, _call_fingerprint) fully ported.
 
-OpenCode reads output/answer.md or the final message; the Claude CLI reads the
-final message. Prompts use stdin, and empty replies raise an error.
+OpenCode reads output/answer.md or the final message. The prompt is passed as the final
+argv element, not on stdin, and empty replies raise an error.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config
+from . import sandbox
 from .spec import ChannelSpec
 
 SYSTEM_ARG_MAX = 120_000
@@ -97,7 +98,6 @@ class Proposer:
     macOS adaptation notes:
         - `project` and `region` fields kept for API compatibility (unused on macOS).
         - `env()` returns a minimal environment dict (no Google Cloud credentials).
-        - `call()` is stubbed: raises NotImplementedError until adapter integration.
     """
 
     spec: ChannelSpec
@@ -114,28 +114,14 @@ class Proposer:
     def env(self) -> dict[str, str]:
         """Return environment for subprocess calls.
 
-        macOS adaptation: returns minimal env (no Google Cloud credentials).
-        Actual adapter integration will override this method.
+        macOS adaptation: returns a scrubbed host environment, keeping only
+        provider-specific keys for the current model.  No Google Cloud or
+        Vertex variables are injected (upstream-only settings are not carried over).
+
+        ``project`` and ``region`` fields are kept for API compatibility with
+        the upstream dataclass signature, but are **unused on macOS**.
         """
-        e: dict[str, str] = {}
-        if self.spec.kind == "claude_cli":
-            e.update(
-                {
-                    "CLAUDE_CODE_USE_VERTEX": "1",
-                    "ANTHROPIC_VERTEX_PROJECT_ID": self.project,
-                    "CLOUD_ML_REGION": self.region,
-                    "ANTHROPIC_MODEL": self.spec.model,
-                }
-            )
-        else:
-            e.update(
-                {
-                    "GOOGLE_VERTEX_PROJECT": self.project,
-                    "GOOGLE_VERTEX_LOCATION": self.region,
-                    "VERTEXAI_LOCATION": self.region,
-                }
-            )
-        return e
+        return config.scrub_env(keep=config.provider_keys(self.spec.model))
 
     def call(
         self,
@@ -150,15 +136,77 @@ class Proposer:
     ) -> Reply:
         """Run one session. Raises ProposerError if no usable reply after `attempts`.
 
-        macOS adaptation: stubbed. Raises NotImplementedError until adapter integration.
-        Actual implementation will integrate with LM Studio / Ollama adapters.
-
         `harvest` names a subpath of the session's working directory to copy out before that
         directory is destroyed -- e.g. "context/harness", which is how an edited tree comes back.
         """
-        raise NotImplementedError(
-            "Proposer.call() is stubbed on macOS. "
-            "Implement adapter integration before calling."
+        if self.spec.kind != "opencode":
+            raise NotImplementedError(
+                "claude_cli is not supported on the local adapter"
+            )
+
+        cache_key = _call_fingerprint(label, mission, system, context_dir)
+        cached = self._cached(label, cache_key, require_workspace=bool(harvest))
+        if cached is not None:
+            self._calls.append(cached)
+            return cached
+
+        wall = int(timeout or self.spec.timeout)
+        tries = max(1, int(self.attempts if max_attempts is None else max_attempts))
+        last = ""
+        spent_usd = 0.0
+        t0 = time.time()
+        for attempt in range(1, tries + 1):
+            if attempt > 1:
+                time.sleep(10 * (attempt - 1))
+            tmp = Path(tempfile.mkdtemp(prefix="harness2-prop-"))
+            try:
+                if context_dir and Path(context_dir).is_dir():
+                    shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
+                with _SEM if _SEM is not None else contextlib.nullcontext():
+                    text, cost, err = self._opencode(tmp, mission, system, wall)
+                spent_usd += cost
+                if not text.strip():
+                    last = err or "empty reply"
+                    continue
+                r = Reply(
+                    label=label,
+                    text=text,
+                    ok=True,
+                    cost_usd=spent_usd,
+                    wall_s=round(time.time() - t0, 1),
+                    attempts=attempt,
+                    channel=self.spec.kind,
+                )
+                if harvest:
+                    r.workspace = self._harvest(tmp, harvest, label, cache_key)
+                    if r.workspace is None:
+                        _drop_workspace(self._paths(label, cache_key))
+                self._write_audit(r, mission, system, cache_key)
+                self._calls.append(r)
+                return r
+            except subprocess.TimeoutExpired:
+                last = f"timeout after {wall}s"
+            except Exception as exc:
+                last = f"{type(exc).__name__}: {exc}"
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+        r = Reply(
+            label=label,
+            text="",
+            ok=False,
+            wall_s=round(time.time() - t0, 1),
+            attempts=tries,
+            channel=self.spec.kind,
+            error=last,
+            cost_usd=spent_usd,
+        )
+        self._calls.append(r)
+        self._write_audit(r, mission, system, cache_key)
+        raise ProposerError(
+            f"[{label}] {self.spec.kind}/{self.spec.model}: {last}",
+            attempts=tries,
+            cost_usd=spent_usd,
         )
 
     def _model_arg(self) -> str:
@@ -181,8 +229,8 @@ class Proposer:
             "--format",
             "json",
         ]
-        if self.spec.effort:
-            argv += ["--variant", self.spec.effort]
+        # No `--variant`: OpenCode v2.4.1 rejects it ("Unrecognized flag"). The effort level is
+        # kept in the audit record only (see _write_audit), since a local model has no variants.
         return argv + [prompt]
 
     def _opencode_env(self, cwd: Path, config_json: str) -> dict[str, str]:
@@ -206,12 +254,83 @@ class Proposer:
     def _claude_cli(
         self, cwd: Path, mission: str, system: str, wall: int
     ) -> tuple[str, float, str]:
-        """Stubbed on macOS. Raises NotImplementedError."""
+        """Not supported on macOS; only OpenCode runs. Raises NotImplementedError."""
         raise NotImplementedError("_claude_cli is stubbed on macOS")
 
     def _opencode(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
-        """Stubbed on macOS. Raises NotImplementedError."""
-        raise NotImplementedError("_opencode is stubbed on macOS")
+        """Execute a non-interactive OpenCode session and parse the reply.
+
+        Returns ``(text, cost, err)`` where *err* is empty on success.
+        """
+        from ..platform import lmstudio
+
+        cwd = Path(cwd)
+
+        # Step 1: Write MISSION.md
+        if system:
+            (cwd / "MISSION.md").write_text(
+                system + "\n\n---\n\n" + mission, encoding="utf-8"
+            )
+        else:
+            (cwd / "MISSION.md").write_text(mission, encoding="utf-8")
+
+        # Step 2: Create output/ directory
+        (cwd / "output").mkdir(exist_ok=True)
+
+        # Step 3: Get model list; fail fast if model not served
+        model_ids = lmstudio.list_model_ids()
+        if self.spec.model not in model_ids:
+            raise ProposerError(
+                f"model {self.spec.model} not served at {config.LOCAL_BASE_URL}"
+            )
+
+        # Step 4: Generate config JSON with sandbox permissions, build argv and env
+        config_json = sandbox.sandbox_config(cwd, config.LOCAL_BASE_URL, model_ids)
+        prompt = (
+            "Read MISSION.md first. Do what it asks. "
+            "Reply with the requested output as your final message "
+            "AND save it verbatim to output/answer.md."
+        )
+        argv = self._opencode_argv(prompt, opencode_bin=config.OPENCODE_BIN)
+        env = self._opencode_env(cwd, config_json)
+        # OS-level write boundary: the kernel refuses writes outside `cwd` (see sandbox.py).
+        # Raises SandboxUnavailable when sandbox-exec is missing, so nothing runs unconfined.
+        argv = sandbox.os_wrap_argv(argv, cwd)
+        env = sandbox.os_env(env, cwd)
+
+        # Step 6: Execute subprocess
+        p = subprocess.run(
+            argv, cwd=cwd, env=env, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=wall,
+        )
+
+        # Step 7: Cost (local should be 0)
+        cost = _opencode_cost(p.stdout)
+
+        # Step 8a: A non-zero exit is a failure even when stdout holds text. A usage/help
+        # screen printed on a rejected flag must never be taken as the model's answer.
+        if p.returncode != 0:
+            tail = (_strip_oc_banner(p.stderr) or p.stdout or "")[-300:]
+            return ("", cost, f"rc={p.returncode}: {tail}")
+
+        # Step 8: Parse stdout; return early on error
+        text, err = _opencode_stdout(p.stdout)
+        if err:
+            return ("", cost, err)
+
+        # Step 9: Read output/answer.md; fall back to text or error
+        answer_path = cwd / "output" / "answer.md"
+        if answer_path.is_file():
+            answer = answer_path.read_text(encoding="utf-8")
+            if answer.strip():
+                return (answer, cost, "")
+
+        if text:
+            return (text, cost, "")
+
+        stderr_text = _strip_oc_banner(p.stderr)
+        tail = stderr_text[-300:]
+        return ("", cost, f"rc={p.returncode}: {tail}")
 
     def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
         """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""

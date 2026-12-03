@@ -17,11 +17,11 @@
 macOS adaptation notes:
     - Fully ported from upstream (Google LLC).
     - `library` imported from `library.py` (CORE-LIBRARY-01).
-    - `recursion` imported from `recursion.py` (stubbed on macOS — not yet ported).
+    - `recursion` imported from `recursion.py`.
     - `runmark` imported from `runmark.py` (CORE-RUNMARK-01).
     - `selection` imported from `selection.py` (CORE-SELECTION-01).
     - `tree` imported from `tree.py` (CORE-TREE-01/02).
-    - `Proposer` imported from `proposer.py` (CORE-PROPOSER-01, stubbed call()).
+    - `Proposer` imported from `proposer.py` (CORE-PROPOSER-01).
     - `BenchmarkAdapter`, `RunView` from `spec.py` (CORE-SPEC-01).
     - `fcntl.flock()` used for summary.json locking — POSIX-compatible, works on macOS.
     - No platform-specific changes; pure Python logic with file I/O.

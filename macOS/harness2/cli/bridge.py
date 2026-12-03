@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Serve a Responses-API endpoint on Vertex AI for the Codex executor.
+"""Serve a Responses-API endpoint for the Codex executor.
+
+Upstream served this from Vertex AI (upstream-only); the macOS port has no Vertex path.
 
 macOS adaptation notes:
-    - Stub module: full bridge integration requires Google Cloud Vertex AI setup
-      and substrate adapters (CodexSubstrate).
+    - Stub module: full bridge integration requires the upstream Google Cloud Vertex AI
+      setup (upstream-only, not supported on macOS) and substrate adapters (CodexSubstrate).
     - CLI argument parsing is preserved; actual bridging raises NotImplementedError.
 """
 
@@ -27,7 +29,11 @@ import argparse
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--model", default="codex", help="Vertex model ID to serve")
+    p.add_argument(
+        "--model",
+        default="codex",
+        help="model ID to serve (upstream Vertex model IDs are not supported on macOS)",
+    )
     p.add_argument(
         "--host",
         default="127.0.0.1",
@@ -36,8 +42,8 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=0, help="default: the saved port, else a free one")
     args = p.parse_args(argv)
     print(
-        "Stub: bridge not yet portable on macOS; full integration requires Google Cloud "
-        "Vertex AI setup and CodexSubstrate adapter."
+        "Stub: bridge not yet portable on macOS; the upstream Google Cloud Vertex AI setup "
+        "(upstream-only, not supported) and CodexSubstrate adapter are required."
     )
     return 1
 

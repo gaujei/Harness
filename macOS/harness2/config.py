@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -124,6 +125,16 @@ PHASE_WIDTH = 2
 TRANSPORT_ATTEMPTS = 2
 PROPOSER_CONCURRENCY = 2
 
+# Local endpoint settings (overridable via environment variables)
+LOCAL_BASE_URL = env("HARNESS2_LOCAL_BASE_URL", "http://127.0.0.1:1234/v1")
+OPENCODE_BIN = env("HARNESS2_OPENCODE_BIN", "") or shutil.which("opencode") or "opencode"
+LOCAL_MODEL_TIMEOUT = env_int("HARNESS2_LOCAL_MODEL_TIMEOUT", 10)
+
+
+def provider_keys(model: str) -> list[str]:
+    """Return an empty list: local endpoints do not need vendor API keys."""
+    return []
+
 
 def validate_models(*, judge: bool = False) -> None:
     """Validate that required models are configured."""
@@ -151,7 +162,15 @@ SCRUB_ENV = frozenset(
 def scrub_env(
     base_env: Mapping[str, str] | None = None, *, keep: Iterable[str] = ()
 ) -> dict[str, str]:
-    """Return a copy of `base_env` with runner and host secrets removed."""
+    """Return a copy of `base_env` with runner and host secrets removed.
+
+    In addition to the names in ``SCRUB_ENV``, keys whose names start with
+    ``GOOGLE_`` or ``ANTHROPIC_`` are dropped unless they appear in ``keep``.
+    """
     src = os.environ if base_env is None else base_env
-    drop = SCRUB_ENV - set(keep)
-    return {k: v for k, v in src.items() if k not in drop}
+    keep_set = set(keep)
+    return {
+        k: v
+        for k, v in src.items()
+        if k in keep_set or (k not in SCRUB_ENV and not (k.startswith("GOOGLE_") or k.startswith("ANTHROPIC_")))
+    }
