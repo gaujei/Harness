@@ -42,6 +42,9 @@ def permission_block(cwd: Path | str) -> dict:
     return {
         "edit": "allow",
         "bash": "deny",
+        # Web access is a read of the outside world: deny it too (not the write boundary).
+        "webfetch": "deny",
+        "websearch": "deny",
         "external_directory": {"*": "deny", root: "allow", f"{root}/**": "allow"},
     }
 

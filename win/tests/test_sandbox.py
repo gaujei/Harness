@@ -34,6 +34,8 @@ def test_permission_block_confines_to_cwd(tmp_path):
     perm = sandbox.permission_block(tmp_path)
     assert perm["edit"] == "allow"
     assert perm["bash"] == "deny"
+    assert perm["webfetch"] == "deny"
+    assert perm["websearch"] == "deny"
     assert perm["external_directory"]["*"] == "deny"
     assert perm["external_directory"][root] == "allow"
     assert perm["external_directory"][f"{root}/**"] == "allow"
