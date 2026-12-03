@@ -15,7 +15,7 @@ task_id 不論含 `/` 或 `\`，entry 目錄都留在 `harnesses/` 之內。
 `win/harness2/core/library.py` 的 `slug()` 只把 `/` 換成 `__`。Windows 上 `\` 也是路徑分隔字元，`..\evil` 會讓 `entry_dir` 跑到 `harnesses/` 外面，之後 `add`、`forget` 會在外面寫入或刪除。
 
 ## 做法（最小）
-`slug()` 改為同時把 `\` 換成 `__`：`task_id.replace("/", "__").replace("\\", "__")`。含 `/` 的既有 id 輸出不變（磁碟上的舊目錄名不受影響）。已知取捨：`a/b` 與 `a\b` 會對到同一個目錄，task id 實務上不會同時出現，接受。`retain` 也用 `slug`，一併受益。測試字串一律寫成 `"a\b"` 或 raw string，避免 `\b` 被當成退格字元。
+`slug()` 改為同時把 `\` 換成 `__`：`task_id.replace("/", "__").replace("\\", "__")`。含 `/` 的既有 id 輸出不變（磁碟上的舊目錄名不受影響）。已知取捨：`a/b` 與 `a\b` 會對到同一個目錄，task id 實務上不會同時出現，接受。`retain` 也用 `slug`，一併受益。測試字串在 Python 原始碼裡一律寫成雙反斜線（兩個 `\` 加 `b`）或 raw string（`r` 開頭），不可只寫單一反斜線加 `b`，那會變成退格字元。
 
 `entry_dir` 再加一道統一防線：組出路徑後，用 `resolve()` 檢查它**嚴格位於** `harnesses/` 之內（`is_relative_to` 且不等於 `harnesses/` 本身），否則丟 `ValueError`（訊息含該 task_id）。一次擋住 `""`、`.`、`..`、`C:evil`（Windows 磁碟換位）等所有逸出。`add`、`forget` 直接經過 `entry_dir`，`retain` 經 `forget` 間接受保護；`retain` 的 keep 集合只決定「保留誰」、不產生路徑，傳 `".."` 只會讓正常項目都不在保留名單（既有語意），不是逸出，不在本單範圍；磁碟上正常目錄名不受影響。
 
@@ -24,14 +24,14 @@ task_id 不論含 `/` 或 `\`，entry 目錄都留在 `harnesses/` 之內。
 
 ## 原子任務
 ### 任務 1：`slug` 處理反斜線並轉正測試
-- 改哪裡：`win/harness2/core/library.py`（`slug` 1 行、`entry_dir` 約 5 行）、`win/tests/test_core_library.py`（移除該 xfail；新增 2 個測試：`test_slug_backslash_replaced`（`slug("a\b") == "a__b"`，不分平台）、`test_entry_dir_rejects_escapes`（單一測試函式、內部用迴圈：`""`、`"."`、`".."` 各丟 ValueError；Windows 上再加 `"C:evil"`；並驗證 `forget([".."])` 不刪任何東西）
+- 改哪裡：`win/harness2/core/library.py`（`slug` 1 行、`entry_dir` 約 5 行）、`win/tests/test_core_library.py`（移除該 xfail；新增 2 個測試：`test_slug_backslash_replaced`（`slug("a\b") == "a__b"`，不分平台）、`test_entry_dir_rejects_escapes`（單一測試函式、內部用迴圈：`""`、`"."`、`".."` 各丟 ValueError；Windows 上再加「與 `tmp_path` 不同磁碟代號」的 `"X:evil"`（程式動態挑一個與 `tmp_path.drive` 不同的字母，確保必定換磁碟）；並驗證 `forget([".."])` 不刪任何東西）
 - 難度：D1
 - 審核標準：
 
 | 編號 | 類別 | 輸入 | 應有輸出 | 怎麼驗 |
 |---|---|---|---|---|
 | 1-1 | 缺陷 | `entry_dir("..\\evil")`（Python 字串寫法，已是雙反斜線） | 解析後仍在 `harnesses/` 內 | 移除 `test_library_entry_dir_backslash_cannot_escape` 的 xfail（Windows 實跑） |
-| 1-2 | 新增 | `slug("a\b")` | `"a__b"` | `test_slug_backslash_replaced` |
+| 1-2 | 新增 | `slug(r"a\b")`（raw string） | `"a__b"` | `test_slug_backslash_replaced` |
 | 1-2b | 新增 | `entry_dir`／`forget` 收 `""`、`"."`、`".."`、（Windows）`"C:evil"` | `ValueError`；`harnesses/` 與其上層檔案完好 | `test_entry_dir_rejects_escapes` |
 | 1-3 | 不退步 | `slug("../evil")`、既有 library 測試 | `"..__evil"`，其餘同修前 | 既有測試全過 |
 | 1-4 | 全量 | 全部測試 | 330 passed, 3 xfailed（原 327/4：xfail 轉正 +1、新增 2 測試 +2；`test_entry_dir_rejects_escapes` 為單一測試函式，不得參數化） | 在 `win/` 執行 `PYTHONPATH=C:/Users/GauJei/AppData/Local/Programs/Python/Python312/Lib/site-packages python -m pytest tests -q` |
