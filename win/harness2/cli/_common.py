@@ -28,7 +28,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-BENCHES = ("jb", "wb", "lab")
+BENCHES = ("demo", "jb", "wb", "lab")  # demo is the only supported bench on Windows (BENCH-B)
 WB_SUBSETS = ("office", "web", "code")
 SUBSTRATES = ("oc", "cx")
 
@@ -85,7 +85,12 @@ def summary_namespace(adapter: None, k: int, *, seed: int | None, tag: str = "")
 
 def add_cell_args(p: argparse._ActionsContainer) -> None:
     """The (benchmark, substrate) cell selectors; `p` may be a parser or an argument group."""
-    p.add_argument("--bench", required=True, choices=BENCHES, help="jb | wb | lab")
+    p.add_argument(
+        "--bench",
+        required=True,
+        choices=BENCHES,
+        help="demo (supported) | jb | wb | lab (upstream-only)",
+    )
     p.add_argument(
         "--subset", default=None, choices=WB_SUBSETS, help="WB only: office | web | code"
     )

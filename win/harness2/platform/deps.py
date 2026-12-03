@@ -1,0 +1,130 @@
+# Copyright 2026 Harness² Windows Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Local dependency checks for the Windows port: Python, OpenCode, the sandbox, and LM Studio.
+
+Used by `harness2 check` and `harness2 setup`. Every check returns a `Check`; nothing here
+installs anything.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import lmstudio
+
+PY_MIN = (3, 12)
+PY_BELOW = (3, 14)  # supported range is >=3.12, <3.14 (pyproject.toml)
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    ok: bool
+    detail: str
+    required: bool = True
+
+
+def check_python(version: tuple[int, int] | None = None) -> Check:
+    v = tuple(version or sys.version_info[:2])
+    ok = PY_MIN <= v < PY_BELOW
+    return Check("python", ok, f"{v[0]}.{v[1]} (need >=3.12, <3.14)")
+
+
+def check_opencode(binary: str | None = None) -> Check:
+    import harness2.config as config
+
+    name = binary or config.OPENCODE_BIN
+    path = shutil.which(name) or (name if Path(name).is_file() else None)
+    if path is None:
+        return Check("opencode", False, f"not found: {name!r} (set HARNESS2_OPENCODE_BIN)")
+    try:
+        p = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, timeout=15, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return Check("opencode", False, f"{path}: {type(exc).__name__}: {exc}")
+    version = (p.stdout or p.stderr).strip().splitlines()[:1]
+    if p.returncode != 0:
+        return Check("opencode", False, f"{path}: exited {p.returncode}")
+    return Check("opencode", True, f"{path} ({version[0] if version else 'version unknown'})")
+
+
+def check_sandbox(path: str | None = None) -> Check:
+    from ..core import sandbox
+
+    target = path or sandbox.SANDBOX_EXEC
+    if Path(target).is_file():
+        return Check("sandbox-exec", True, target)
+    return Check("sandbox-exec", False, f"missing: {target} (macOS only; proposer will not run)")
+
+
+def check_lm_studio(base_url: str | None = None) -> Check:
+    import harness2.config as config
+
+    base = base_url or config.LOCAL_BASE_URL
+    states = lmstudio.model_states(base)
+    if states is None:
+        return Check(
+            "lm-studio",
+            False,
+            f"no server at {base} (start it in LM Studio: Developer → Start Server)",
+        )
+    loaded = sorted(m for m, s in states.items() if s == "loaded")
+    detail = f"{base}: {len(states)} model(s) known, loaded: {', '.join(loaded) or 'none'}"
+    return Check("lm-studio", True, detail)
+
+
+def check_model(model: str | None = None, base_url: str | None = None) -> Check | None:
+    """Only relevant when a model is configured; returns None otherwise."""
+    import harness2.config as config
+
+    wanted = model if model is not None else config.IMPROVER_MODEL
+    if not wanted:
+        return None
+    served = lmstudio.list_model_ids(base_url or config.LOCAL_BASE_URL)
+    if wanted in served:
+        return Check("model", True, f"{wanted} is served")
+    return Check("model", False, f"{wanted} is not served by LM Studio (check the model ID)")
+
+
+def local_checks(
+    *,
+    base_url: str | None = None,
+    model: str | None = None,
+    opencode_bin: str | None = None,
+    sandbox_path: str | None = None,
+) -> list[Check]:
+    checks = [
+        check_python(),
+        check_opencode(opencode_bin),
+        check_sandbox(sandbox_path),
+        check_lm_studio(base_url),
+    ]
+    m = check_model(model, base_url)
+    if m is not None:
+        checks.append(m)
+    return checks
+
+
+def print_report(checks: list[Check]) -> int:
+    """Print one line per check; return 0 when every required check passed, else 1."""
+    for c in checks:
+        mark = "ok  " if c.ok else ("FAIL" if c.required else "warn")
+        print(f"  [{mark}] {c.name}: {c.detail}")
+    return 0 if all(c.ok or not c.required for c in checks) else 1

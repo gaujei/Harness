@@ -57,7 +57,7 @@ class TestCoreToSubstrateIntegration:
 
     def test_channel_spec_to_substrate(self):
         """ChannelSpec should be usable with substrate classes."""
-        spec = ChannelSpec(kind="opencode", model="lmstudio-community/qwen3.6-35b-a3b-gguf")
+        spec = ChannelSpec(kind="opencode", model="lmstudio-community/qwen3.6-35b-a3b-mlx")
         substrate = OpencodeSubstrate()
         surface = substrate.surface()
         assert surface.name == "opencode"

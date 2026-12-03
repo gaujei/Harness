@@ -16,6 +16,10 @@
 
 Upstream tools run in subprocesses under `config.LAB_PYTHON`.
 `_task_json` strips grading criteria before exposing task data to the improver.
+
+Windows simplified port (BENCH-B): upstream-only. Needs the upstream `dataset/` tree, which
+is not in this repo, and is not run by `harness2` on Windows. The supported benchmark path is
+`demo.DemoAdapter`. Kept importable so the upstream code stays readable.
 """
 
 from __future__ import annotations
@@ -32,14 +36,14 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..core.spec import BenchSpec
 from ..substrate.base import Install, Launcher, RunRequest
 
 
 class LabAdapter:
     """Adapter for LAB (harvey-labs) benchmark tasks."""
 
-    BENCH_SPEC = BenchSpec(label="lab", repo=Path(__file__).resolve().parents[2] / "dataset")
+    # BenchSpec is not constructed here: the upstream `label=`/`repo=` form no longer matches
+    # core.spec.BenchSpec. The Windows spec is decided in BENCH-B (§3.1.1).
 
     def __init__(self, dataset_root: Path | None = None) -> None:
         self._dataset_root = dataset_root or (

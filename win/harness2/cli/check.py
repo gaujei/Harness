@@ -12,38 +12,45 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check one installed benchmark before running adaptation and judging.
+"""Check the local dependencies the Windows port needs: Python, OpenCode, sandbox-exec, LM Studio.
 
-Windows adaptation notes:
-    - Stub module: full benchmark integration requires substrate adapters and
-      benchmark modules (jobbench, workbuddy, lab).
-    - CLI argument parsing is preserved; actual checking raises NotImplementedError.
+Windows adaptation notes (CLI-C):
+    - `--bench demo` runs the dependency checks and exits 0 only when every required check
+      passes. A configured model (`--model` or HARNESS2_IMPROVER_MODEL) must also be served.
+    - `--bench jb|lab|wb` checks upstream benchmark installs, which are upstream-only on Windows
+      (BENCH-B). They print a message and exit with status 2.
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 
-from ._common import make_adapter
+from ..platform import deps
+
+SUPPORTED_BENCH = "demo"
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--bench", choices=("jb", "lab", "wb"), required=True)
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--bench", choices=("demo", "jb", "lab", "wb"), required=True)
     p.add_argument("--subset", choices=("office", "web", "code"))
     p.add_argument("--substrate", choices=("oc", "cx"), default="oc")
+    p.add_argument(
+        "--model", default=None, help="model ID to verify (default: HARNESS2_IMPROVER_MODEL)"
+    )
     args = p.parse_args(argv)
-    try:
-        make_adapter(args.bench, args.subset, args.substrate)
+
+    if args.bench != SUPPORTED_BENCH:
         print(
-            f"Stub: {args.bench}/{args.substrate}; full benchmark integration not yet "
-            f"portable on Windows."
+            f"--bench {args.bench} is upstream-only on Windows (needs the upstream dataset/ tree); "
+            f"use --bench {SUPPORTED_BENCH}.",
+            file=sys.stderr,
         )
-        return 1
-    except (OSError, RuntimeError, ValueError) as exc:
-        print(f"FAIL: {exc}")
-        return 1
+        return 2
+    print("== local dependencies ==")
+    return deps.print_report(deps.local_checks(model=args.model))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

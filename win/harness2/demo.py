@@ -123,6 +123,18 @@ class DemoAdapter:
     def deliverable_files(self, run_dir: Path) -> dict[str, str]:
         return {"answer.txt": self.deliverable_text(run_dir)}
 
+    def expected_total(self, task_id: str) -> Decimal:
+        with (self.task_files(task_id) / "ledger.csv").open(encoding="utf-8") as source:
+            return sum((Decimal(row["amount"]) for row in csv.DictReader(source)), Decimal(0))
+
+    def score(self, run_dir: Path, task_id: str) -> dict | None:
+        """One criterion: the answer states the full signed total. None if no answer exists."""
+        answer = Path(run_dir) / "answer.txt"
+        if not answer.is_file():
+            return None
+        ok = f"Total: {self.expected_total(task_id):.2f}" in answer.read_text(encoding="utf-8")
+        return {"n_passed": int(ok), "n_criteria": 1, "all_pass": ok, "metric": "accuracy"}
+
 
 class DemoProposer(Proposer):
     """Scripted edits and selection; no model service or benchmark judge is used."""

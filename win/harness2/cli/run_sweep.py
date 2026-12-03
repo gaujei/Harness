@@ -14,21 +14,31 @@
 
 """Run one adaptation sweep: every task of a split, domains parallel, tasks in stream order.
 
-Windows adaptation notes:
-    - Stub module: full sweep integration requires benchmark modules and substrate
-      adapters (jobbench, workbuddy, lab).
-    - CLI argument parsing is preserved; actual sweep execution raises NotImplementedError.
+Windows adaptation notes (CLI-A, simplified port per BENCH-B):
+    - Supported: `--bench demo`. Runs `core.schedule.run_sweep` over `demo.DemoAdapter` with the
+      scripted `DemoProposer`, so no model service is needed.
+    - `--bench jb|wb|lab` are upstream-only (they need the upstream `dataset/` tree). They
+      print a message and exit with status 2.
+    - `--split-file` is upstream-only and is rejected.
+    - Writes `<output>/sweep.json` and prints a one-line summary. Exit status 1 when any domain
+      or task failed.
 
-    python3 -m harness2.cli.run_sweep --bench jb --substrate oc --k 2 --split all
+    python3 -m harness2.cli.run_sweep --bench demo --k 2 --output runs/sweep
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import tempfile
 from pathlib import Path
 
+from ..core.schedule import run_sweep, task_stream
+from ..demo import DemoAdapter, DemoProposer
 from . import _common as C
+
+SUPPORTED_BENCH = "demo"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -39,7 +49,7 @@ def _build_parser() -> argparse.ArgumentParser:
     C.add_run_identity_args(p.add_argument_group("run identity (enters the namespace)"))
     g = p.add_argument_group("run control")
     g.add_argument("--split", choices=("all", "train", "test"), default="all")
-    g.add_argument("--split-file", type=Path, help="optional partition from scripts/split_tasks.py")
+    g.add_argument("--split-file", type=Path, help="upstream-only; not supported on Windows")
     g.add_argument("--workers", type=int, default=1, help="domains to run concurrently")
     g.add_argument(
         "--only-domains", default="", help="comma list restricting the sweep to these domains"
@@ -54,8 +64,11 @@ def _build_parser() -> argparse.ArgumentParser:
     g.add_argument(
         "--dry-run",
         action="store_true",
-        help="print the stream order, the namespaces and the split's domains, then "
-        "exit — no rollouts, no sessions, nothing written",
+        help="print the stream order and the split's domains, then exit — no rollouts, "
+        "nothing written",
+    )
+    g.add_argument(
+        "--output", type=Path, default=Path("runs/sweep"), help="directory for sweep.json"
     )
     return p
 
@@ -65,13 +78,72 @@ def _csv(raw: str) -> tuple[str, ...]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse, then print stub message (full sweep requires benchmark modules)."""
     args = _build_parser().parse_args(argv)
-    print(
-        "Stub: sweep execution not yet portable on Windows; full integration requires "
-        "benchmark modules (jobbench, workbuddy, lab) and substrate adapters."
+
+    if args.bench != SUPPORTED_BENCH:
+        print(
+            f"--bench {args.bench} is upstream-only on Windows (needs the upstream dataset/ tree); "
+            f"use --bench {SUPPORTED_BENCH}.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.split_file is not None:
+        print("--split-file is upstream-only and not supported on Windows.", file=sys.stderr)
+        return 2
+    if args.k < 1:
+        print("--k must be positive", file=sys.stderr)
+        return 2
+    if args.workers < 1:
+        print("--workers must be positive", file=sys.stderr)
+        return 2
+
+    modes = C.parse_modes(args.modes)
+    only_domains = _csv(args.only_domains)
+
+    if args.dry_run:
+        # DemoAdapter writes its fixtures on construction, so the preview uses a scratch root.
+        with tempfile.TemporaryDirectory(prefix="harness2-sweep-dry-") as scratch:
+            preview = DemoAdapter(Path(scratch))
+            stream = task_stream(
+                preview,
+                split=args.split,
+                seed=args.seed,
+                only_domains=only_domains,
+                max_tasks=args.max_tasks,
+            )
+        for domain, tasks in stream.items():
+            print(f"{domain}: {', '.join(tasks)}")
+        print(f"dry run: {sum(len(t) for t in stream.values())} tasks; nothing written")
+        return 0
+
+    root = args.output.expanduser().resolve()
+    adapter = DemoAdapter(root)
+    prop = DemoProposer(adapter.spec.channels["proposer"])
+    result = run_sweep(
+        args.k,
+        adapter=adapter,
+        prop=prop,
+        runs_root=adapter.spec.runs_root,
+        library_root=root / "library" / f"k{args.k}",
+        split=args.split,
+        modes=modes,
+        seed=args.seed,
+        domain_parallel=args.workers,
+        only_domains=only_domains,
+        max_tasks=args.max_tasks,
     )
-    return 1
+    result["execution_count"] = adapter.execution_count
+    report = root / "sweep.json"
+    report.write_text(json.dumps(result, indent=2, default=str) + "\n", encoding="utf-8")
+
+    done = sum(d.get("done", 0) for d in result["domains"])
+    failed = sum(d.get("failed", 0) for d in result["domains"])
+    errors = sum(1 for d in result["domains"] if "error" in d)
+    print(
+        f"Local sweep: {done} tasks completed; {failed} failed; {errors} domain errors. "
+        f"{report}"
+    )
+    return int(failed > 0 or errors > 0)
 
 
 if __name__ == "__main__":
