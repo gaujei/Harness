@@ -42,6 +42,9 @@ def permission_block(cwd: Path | str) -> dict:
     return {
         "edit": "allow",
         "bash": "deny",
+        # Web access is a read of the outside world: deny it too (not the write boundary).
+        "webfetch": "deny",
+        "websearch": "deny",
         "external_directory": {"*": "deny", root: "allow", f"{root}/**": "allow"},
     }
 
@@ -70,3 +73,53 @@ def sandbox_config(cwd: Path | str, base_url: str, model_ids: Iterable[str]) -> 
             "permission": permission_block(cwd),
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# OS-level write boundary (macOS `sandbox-exec`).
+#
+# The OpenCode permission block above is not enough on its own: a proposer session was able
+# to write to the parent of its working directory with an absolute path (2026-12-03). The
+# Seatbelt profile below is enforced by the kernel, so it also covers shell commands and any
+# path the model chooses. Verified 2026-12-03: writes inside the working directory succeed;
+# writes outside it and to its parent fail with "Operation not permitted"; OpenCode still runs.
+# ---------------------------------------------------------------------------
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+
+class SandboxUnavailable(RuntimeError):
+    """Raised instead of running an OpenCode session without the OS-level boundary."""
+
+
+def os_profile(work: Path | str) -> str:
+    """Seatbelt profile: deny all file writes except under `work` and a few device nodes."""
+    root = str(Path(work).resolve())
+    return (
+        "(version 1)\n"
+        "(allow default)\n"
+        "(deny file-write*)\n"
+        f'(allow file-write* (subpath "{root}"))\n'
+        '(allow file-write* (literal "/dev/null") (literal "/dev/tty") '
+        '(literal "/dev/dtracehelper"))\n'
+    )
+
+
+def os_wrap_argv(argv: list[str], work: Path | str) -> list[str]:
+    """Prefix `argv` with `sandbox-exec -p <profile>`. Refuses if sandbox-exec is missing."""
+    if not Path(SANDBOX_EXEC).is_file():
+        raise SandboxUnavailable(
+            f"{SANDBOX_EXEC} not found; refusing to run an OpenCode session without the "
+            "OS-level write boundary"
+        )
+    return [SANDBOX_EXEC, "-p", os_profile(work), *argv]
+
+
+def os_env(env: dict[str, str], work: Path | str) -> dict[str, str]:
+    """Point TMPDIR inside `work`: the sandbox allows writes only there, and OpenCode needs a
+    temp directory."""
+    tmp = Path(work) / ".tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    out = dict(env)
+    out["TMPDIR"] = str(tmp)
+    return out

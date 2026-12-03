@@ -16,6 +16,10 @@
 
 Rollouts are addressed by LABEL, not by run directory: the run store is dataset-addressed
 and shared by every setting, so the run_id becomes the label.
+
+macOS simplified port (BENCH-B): upstream-only. Needs the upstream `dataset/` tree, which
+is not in this repo, and is not run by `harness2` on macOS. The supported benchmark path is
+`demo.DemoAdapter`. Kept importable so the upstream code stays readable.
 """
 
 from __future__ import annotations
@@ -34,14 +38,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..core.spec import BenchSpec
 from ..substrate.base import Install, Launcher, RunRequest
 
 
 class JobBenchAdapter:
     """Adapter for JobBench benchmark tasks."""
 
-    BENCH_SPEC = BenchSpec(label="jb", repo=Path(__file__).resolve().parents[2] / "dataset")
+    # BenchSpec is not constructed here: the upstream `label=`/`repo=` form no longer matches
+    # core.spec.BenchSpec. The macOS spec is decided in BENCH-B (§3.1.1).
 
     def __init__(self, dataset_root: Path | None = None) -> None:
         self._dataset_root = dataset_root or (

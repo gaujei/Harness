@@ -16,7 +16,7 @@
 
 macOS adaptation notes:
     - Fully ported from upstream (Google LLC).
-    - `Proposer` imported from `proposer.py` (CORE-PROPOSER-01, stubbed call()).
+    - `Proposer` imported from `proposer.py` (CORE-PROPOSER-01).
     - `context` imported from `context.py` (CORE-CONTEXT-01).
     - `prompts` imported from `prompts.py` (CORE-PROMPTS-01).
     - `BenchmarkAdapter`, `BenchPrompts`, `RunView`, `resolve_prompts` from `spec.py` (CORE-SPEC-01).

@@ -20,10 +20,32 @@ macOS adaptation notes:
 """
 
 import json
+import os
+import shlex
+import stat
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
+
+_FAKE_OPENCODE_PATH = str(Path(__file__).parent / "fixtures" / "fake_opencode.py")
+
+
+@pytest.fixture
+def fake_opencode_bin(tmp_path: Path) -> str:
+    """Create a shell wrapper that invokes fake_opencode.py.
+
+    Returns the absolute path to the wrapper script, ready to be executed
+    as ``subprocess.run(["<wrapper>", "run", ...])``.
+    """
+    wrapper = tmp_path / "fake_oc"
+    wrapper.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(_FAKE_OPENCODE_PATH)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return str(wrapper)
 
 
 @pytest.fixture
