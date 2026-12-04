@@ -17,6 +17,7 @@
 import json
 
 from harness2.cli.run_sweep import main
+from harness2.config import JSON_SCHEMA_VERSION
 
 
 def test_upstream_bench_is_refused(capsys):
@@ -43,6 +44,7 @@ def test_demo_sweep_runs_all_tasks(tmp_path, capsys):
     rc = main(["--bench", "demo", "--k", "1", "--modes", "parallel", "--output", str(out)])
     assert rc == 0
     report = json.loads((out / "sweep.json").read_text(encoding="utf-8"))
+    assert report["schema_version"] == JSON_SCHEMA_VERSION
     assert report["benchmark"] == "demo"
     assert report["modes"] == ["agg"]
     assert report["n_domains"] == 1
@@ -50,5 +52,9 @@ def test_demo_sweep_runs_all_tasks(tmp_path, capsys):
     assert domain["domain"] == "accounting"
     assert domain["done"] == 2
     assert domain["failed"] == 0
+    summaries = list(out.glob("runs/*/*/summary.json"))
+    assert summaries, "sweep wrote no per-task summary.json"
+    for path in summaries:
+        assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == JSON_SCHEMA_VERSION
     assert report["execution_count"] > 0
     assert "Local sweep: 2 tasks completed; 0 failed" in capsys.readouterr().out

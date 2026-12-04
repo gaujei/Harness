@@ -19,7 +19,8 @@ macOS adaptation notes:
     - `Proposer` imported from `proposer.py` (CORE-PROPOSER-01).
     - `context` imported from `context.py` (CORE-CONTEXT-01).
     - `prompts` imported from `prompts.py` (CORE-PROMPTS-01).
-    - `BenchmarkAdapter`, `BenchPrompts`, `RunView`, `resolve_prompts` from `spec.py` (CORE-SPEC-01).
+    - `BenchmarkAdapter`, `BenchPrompts`, `RunView`, `resolve_prompts` from `spec.py`
+      (CORE-SPEC-01).
     - No platform-specific changes; pure Python logic with file I/O.
 """
 

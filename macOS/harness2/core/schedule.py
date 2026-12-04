@@ -48,6 +48,7 @@ from . import library as library_store
 from . import recursion, runmark, selection
 from . import tree as harness_tree
 from .proposer import Proposer
+from ..config import JSON_SCHEMA_VERSION
 from .spec import BenchmarkAdapter, RunView
 
 MODES = ("agg", "seq")
@@ -263,6 +264,7 @@ class TaskResult:
 
     def to_dict(self) -> dict:
         return {
+            "schema_version": JSON_SCHEMA_VERSION,
             "task_id": self.task_id,
             "domain": self.domain,
             "k": self.k,
@@ -914,6 +916,7 @@ def run_sweep(
             except Exception as exc:
                 rows.append({"domain": futs[f], "error": f"{type(exc).__name__}: {exc}"})
     return {
+        "schema_version": JSON_SCHEMA_VERSION,
         "benchmark": adapter.spec.name,
         "substrate": adapter.substrate.name,
         "k": k,

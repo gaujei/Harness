@@ -82,5 +82,6 @@ class TestDemo:
             demo_main(["--output", str(tmp_path), "--k", "0"])
 
     def test_demo_via_entry_point(self, tmp_path):
-        assert main(["demo", "--output", str(tmp_path / "out"), "--k", "1", "--mode", "parallel"]) == 0
+        args = ["demo", "--output", str(tmp_path / "out"), "--k", "1", "--mode", "parallel"]
+        assert main(args) == 0
         assert (tmp_path / "out" / "demo.json").is_file()

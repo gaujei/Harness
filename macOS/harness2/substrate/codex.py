@@ -45,7 +45,11 @@ from ..core.tree import SurfaceSpec
 from .base import Install, Launcher, RunRequest
 
 # Defaults come from environment variables; unset means no endpoint configured.
-_CODEX_DIST_DEFAULT = Path(os.environ.get("HARNESS2_CODEX_DIST", str(Path.home() / ".local" / "share" / "codex-dist")))
+_CODEX_DIST_DEFAULT = Path(
+    os.environ.get(
+        "HARNESS2_CODEX_DIST", str(Path.home() / ".local" / "share" / "codex-dist")
+    )
+)
 _CODEX_BASE_URL_DEFAULT = os.environ.get("HARNESS2_CODEX_BASE_URL", "")
 _CODEX_API_KEY_DEFAULT = os.environ.get("HARNESS2_CODEX_API_KEY", "")
 _CODEX_CONTAINER_URL_DEFAULT = os.environ.get("HARNESS2_CODEX_CONTAINER_URL", "")
@@ -205,7 +209,9 @@ class CodexSubstrate:
         """
         env = {k: v for k, v in base_env.items() if k not in ("OPENAI_BASE_URL",)}
         env["CODEX_HOME"] = str(codex_home)
-        env["PATH"] = str(Path(_CODEX_DIST_DEFAULT) / "codex-path") + os.pathsep + env.get("PATH", "")
+        env["PATH"] = (
+            str(Path(_CODEX_DIST_DEFAULT) / "codex-path") + os.pathsep + env.get("PATH", "")
+        )
         return env
 
     def execute(

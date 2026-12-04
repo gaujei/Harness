@@ -30,7 +30,10 @@ from harness2.core import sandbox  # noqa: E402
 
 
 def list_model_ids(base_url: str) -> list[str]:
-    """Model ids served by the OpenAI-compatible endpoint (kept local so this script runs before PR-02)."""
+    """Model ids served by the OpenAI-compatible endpoint.
+
+    Kept local so this script runs before PR-02.
+    """
     import urllib.request
 
     with urllib.request.urlopen(f"{base_url}/models", timeout=5) as r:
@@ -68,7 +71,9 @@ def build_prompt(task: str, note: str = "") -> str:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("task", help="task id, e.g. PR-01")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--timeout", type=int, default=900)
@@ -108,7 +113,11 @@ def main() -> int:
         out = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         err, rc = f"timeout after {args.timeout}s", 124
     log.write_text(out, encoding="utf-8")
-    tools = [json.loads(l)["part"].get("tool") for l in out.splitlines() if '"type":"tool_use"' in l]
+    tools = [
+        json.loads(l)["part"].get("tool")
+        for l in out.splitlines()
+        if '"type":"tool_use"' in l
+    ]
     print(f"exit={rc} tool_calls={len(tools)} transcript={log}")
     if err.strip():
         print("stderr tail:", err.strip()[-300:])
