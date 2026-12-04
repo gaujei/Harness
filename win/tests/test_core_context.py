@@ -56,16 +56,22 @@ def _rollout(root: Path, label: str) -> RunView:
 def test_build_rejects_empty_and_dot_dest(tmp_path, make_bench_spec, monkeypatch):
     adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
     monkeypatch.chdir(tmp_path)
+    keep = _write(tmp_path / "keep.txt", "keep")
+    file_count = len(list(tmp_path.iterdir()))
 
     for dest in ("", ".", "  "):
         with pytest.raises(ValueError, match="unsafe context destination"):
             build(dest, adapter, "t1")
+
+    assert keep.exists()
+    assert len(list(tmp_path.iterdir())) == file_count
 
 
 def test_build_rejects_symlink_dest(tmp_path, make_bench_spec):
     adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
     target = tmp_path / "target"
     target.mkdir()
+    keep = _write(target / "keep.txt", "keep")
     link = tmp_path / "link"
     try:
         link.symlink_to(target, target_is_directory=True)
@@ -74,6 +80,8 @@ def test_build_rejects_symlink_dest(tmp_path, make_bench_spec):
 
     with pytest.raises(ValueError, match="unsafe context destination"):
         build(link, adapter, "t1")
+
+    assert keep.exists()
 
 
 def test_build_rejects_root_dest(tmp_path, make_bench_spec, monkeypatch):
@@ -94,6 +102,7 @@ def test_build_rejects_junction_dest(tmp_path, make_bench_spec):
     adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
     target = tmp_path / "target"
     target.mkdir()
+    keep = _write(target / "keep.txt", "keep")
     junction = tmp_path / "junction"
     result = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(junction), str(target)],
@@ -105,6 +114,8 @@ def test_build_rejects_junction_dest(tmp_path, make_bench_spec):
 
     with pytest.raises(ValueError, match="unsafe context destination"):
         build(junction, adapter, "t1")
+
+    assert keep.exists()
 
 
 def test_build_normal_dest_unchanged(tmp_path, make_bench_spec):
