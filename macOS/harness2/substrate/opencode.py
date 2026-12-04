@@ -50,7 +50,11 @@ from .base import Install, Launcher, RunRequest
 
 # Defaults come from environment variables.
 _BUN_DEFAULT = Path(os.environ.get("HARNESS2_BUN_PATH", str(Path.home() / ".bun" / "bin" / "bun")))
-_OPENCODE_DIR_DEFAULT = Path(os.environ.get("HARNESS2_OPENCODE_DIR", str(Path.home() / "workspaces" / "opencode")))
+_OPENCODE_DIR_DEFAULT = Path(
+    os.environ.get(
+        "HARNESS2_OPENCODE_DIR", str(Path.home() / "workspaces" / "opencode")
+    )
+)
 _SOLVER_MODEL_OC_DEFAULT = os.environ.get("HARNESS2_SOLVER_MODEL_OC", "")
 _DEPENDENCY_PINS_DEFAULT = {"opencode": "v1.14.18"}
 
@@ -58,7 +62,11 @@ _DEPENDENCY_PINS_DEFAULT = {"opencode": "v1.14.18"}
 def _scrub_env(base_env: Mapping[str, str], keep: list[str] | None = None) -> dict[str, str]:
     """Keep only provider keys and essential environment variables."""
     keep = keep or []
-    return {k: v for k, v in base_env.items() if k in keep or k in ("PATH", "HOME", "LANG", "LC_ALL")}
+    return {
+        k: v
+        for k, v in base_env.items()
+        if k in keep or k in ("PATH", "HOME", "LANG", "LC_ALL")
+    }
 
 
 def _provider_keys(model: str) -> list[str]:

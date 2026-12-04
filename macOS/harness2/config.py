@@ -91,7 +91,9 @@ def require(name: str, *, needed_by: str) -> str:
 RUNS = Path(env("HARNESS2_RUNS_DIR", ROOT / "runs")).expanduser().resolve()
 
 SOLVER_MODEL_OC = env("HARNESS2_SOLVER_MODEL", "")
-SOLVER_MODEL_CX = env("HARNESS2_CODEX_MODEL", SOLVER_MODEL_OC.split("/", 1)[-1] if SOLVER_MODEL_OC else "")
+SOLVER_MODEL_CX = env(
+    "HARNESS2_CODEX_MODEL", SOLVER_MODEL_OC.split("/", 1)[-1] if SOLVER_MODEL_OC else ""
+)
 IMPROVER_MODEL = env("HARNESS2_IMPROVER_MODEL", SOLVER_MODEL_OC)
 JUDGE_MODEL = env("HARNESS2_JUDGE_MODEL", "")
 
@@ -119,7 +121,9 @@ def lab_repo() -> Path:
 
 
 CODEX_VERSION = env("HARNESS2_CODEX_VERSION", "0.144.6")
-LAB_PYTHON = lab_repo() / ".venv" / "bin" / "python" if lab_repo().is_dir() else Path(sys.executable)
+LAB_PYTHON = (
+    lab_repo() / ".venv" / "bin" / "python" if lab_repo().is_dir() else Path(sys.executable)
+)
 WB_RENDER_PY = sys.executable
 
 DEFAULT_PROPOSER_CHANNEL = "opencode"
@@ -175,5 +179,6 @@ def scrub_env(
     return {
         k: v
         for k, v in src.items()
-        if k in keep_set or (k not in SCRUB_ENV and not (k.startswith("GOOGLE_") or k.startswith("ANTHROPIC_")))
+        if k in keep_set
+        or (k not in SCRUB_ENV and not (k.startswith("GOOGLE_") or k.startswith("ANTHROPIC_")))
     }

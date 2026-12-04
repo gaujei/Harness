@@ -90,7 +90,12 @@ class TestOpencodeSubstrate:
         """OpencodeSubstrate.execute() should raise without launcher."""
         substrate = OpencodeSubstrate()
         with pytest.raises(RuntimeError):
-            substrate.execute("test-task", Install(staging_dir=Path("/tmp"), fingerprint="fp"), [], 3600)
+            substrate.execute(
+                "test-task",
+                Install(staging_dir=Path("/tmp"), fingerprint="fp"),
+                [],
+                3600,
+            )
 
     def test_opencode_preflight_missing_checkout(self, tmp_path, monkeypatch):
         from harness2.substrate import opencode as oc
