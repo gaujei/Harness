@@ -2,9 +2,10 @@
 
 # 派工稿：Windows 版 任務 2 WIN-BUILD-02 案例數守門
 
-狀態：**草案 v0.2（第 1 輪計畫審查 FAIL，補兩點：自測前清除 HARNESS2_CMAKE、路徑含 ! 的延遲展開陷阱；待重審、JEV 定等級、老闆簽開工令。）**
+狀態：**v0.3（JEV-20261205-003：D2，作者 terra 30/60，審查全新 sol 20/40，任務 2 完成就審；補基底提交）。前版：草案 v0.2（第 1 輪計畫審查 FAIL，補兩點：自測前清除 HARNESS2_CMAKE、路徑含 ! 的延遲展開陷阱；待重審、JEV 定等級、老闆簽開工令。）**
 日期：2026-12-05
 依據：`Windows/docs/計畫書-Windows版.md` v0.2.1（審查第 2 輪 PASS）任務 2；`Windows/docs/交接-2026-12-02-任務1完成.md`。
+基底提交：`feat/win-build-01` 的 `6e24350`（任務 1 程式在 `a6c8ee7`；`6e24350` 只多一份交接文件）。工人與審查員要確認任務 1 的檔案（`CMakeLists.txt`、`tests/CMakeLists.txt`、`test_smoke.cpp`、`.gitignore`）除了本單指定檔外沒有被改動：`git diff 6e24350 HEAD --stat` 只能出現 `Windows/build.cmd`、`Windows/tests/case_count.txt`。
 分支：從 `feat/win-build-01` 切 `feat/win-build-02`（任務 2 要改任務 1 的 `build.cmd`，而任務 1 還沒進 develop）。
 
 ## 一句話
