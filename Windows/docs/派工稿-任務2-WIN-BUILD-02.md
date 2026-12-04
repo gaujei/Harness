@@ -44,7 +44,7 @@
 - 起點：工作樹目前有上一位作者（terra）未提交的 `build.cmd`（+203/−32，含 `:run_build` 子程序結構）。可沿用或重寫，作者自行判斷，但要寫明理由。
 
 ## 已查出的根因（主持人實查）
-1. **`find: ... Permission denied` 與 `--selftest` 卡死同一原因：** `build.cmd` 第 122 行用 `find /v /c ""` 讀案例檔行數。從 Git Bash 呼叫時，PATH 裡 Git 的 Unix `find` 排在 Windows 的 `find.exe` 前面，Unix `find` 會去掃整個 C: 磁碟（所以印一堆 Permission denied、跑很久像卡死）。**修法：** 一律用完整路徑 `%SystemRoot%\System32ind.exe` 與 `%SystemRoot%\System32indstr.exe`，或乾脆不用 find（改用 `for /f` 計行）。
+1. **`find: ... Permission denied` 與 `--selftest` 卡死同一原因：** `build.cmd` 第 122 行用 `find /v /c ""` 讀案例檔行數。從 Git Bash 呼叫時，PATH 裡 Git 的 Unix `find` 排在 Windows 的 `find.exe` 前面，Unix `find` 會去掃整個 C: 磁碟（所以印一堆 Permission denied、跑很久像卡死）。**修法：** 一律用完整路徑 `%SystemRoot%\System32\find.exe` 與 `%SystemRoot%\System32\findstr.exe`，或乾脆不用 find（改用 `for /f` 計行）。
 2. **`^Total Tests: …$` 對不上：** `findstr` 的 `$` 遇 CRLF 行尾失敗。已改成只比對 `Total Tests:` 再取第 3 欄並驗證是正整數（上一位作者已改，方向正確）。
 3. 自測有 `goto`／`exit /b` 控制流問題（上一位作者自己承認未排除）：自測子呼叫必須都能結束、不可等待輸入；每個子呼叫以 `call :run_build` 結構並在失敗路徑 `exit /b`／`goto :eof`。
 
