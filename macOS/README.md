@@ -105,8 +105,6 @@ OUT=runs/sweep
 | `HARNESS2_LOCAL_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio 端點 |
 | `HARNESS2_IMPROVER_MODEL` | （空） | proposer 使用的模型 ID，例如 `lmstudio-community/qwen3.6-35b-a3b-mlx` |
 | `HARNESS2_OPENCODE_BIN` | `opencode`（從 PATH 找） | OpenCode 執行檔路徑 |
-| `HARNESS2_LOCAL_MODEL_TIMEOUT` | `10` | 已定義於 `config.py`，目前沒有程式讀取它；實際逾時由各呼叫的 `timeout` 參數決定 |
-| `HARNESS2_RUNS_DIR` | `<repo>/runs` | 已定義於 `config.py`，目前沒有程式讀取它；`run`、`judge`、`report` 都用 `--output` 指定目錄 |
 
 ## 測試
 

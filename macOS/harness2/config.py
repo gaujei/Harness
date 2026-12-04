@@ -87,9 +87,6 @@ def require(name: str, *, needed_by: str) -> str:
     return str(v)
 
 
-# Default paths (can be overridden by environment variables)
-RUNS = Path(env("HARNESS2_RUNS_DIR", ROOT / "runs")).expanduser().resolve()
-
 SOLVER_MODEL_OC = env("HARNESS2_SOLVER_MODEL", "")
 SOLVER_MODEL_CX = env(
     "HARNESS2_CODEX_MODEL", SOLVER_MODEL_OC.split("/", 1)[-1] if SOLVER_MODEL_OC else ""
@@ -135,7 +132,6 @@ PROPOSER_CONCURRENCY = 2
 # Local endpoint settings (overridable via environment variables)
 LOCAL_BASE_URL = env("HARNESS2_LOCAL_BASE_URL", "http://127.0.0.1:1234/v1")
 OPENCODE_BIN = env("HARNESS2_OPENCODE_BIN", "") or shutil.which("opencode") or "opencode"
-LOCAL_MODEL_TIMEOUT = env_int("HARNESS2_LOCAL_MODEL_TIMEOUT", 10)
 
 
 def provider_keys(model: str) -> list[str]:
