@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +36,30 @@ from typing import Mapping, Sequence
 
 from . import tree as harness_tree
 from .spec import BenchmarkAdapter, RunView
+
+
+def _check_dest(dest: Path | str) -> Path:
+    """Refuse destinations whose cleanup could escape the intended tree."""
+    raw = str(dest)
+    if not raw.strip() or raw.strip() == ".":
+        raise ValueError(f"unsafe context destination: {dest!r}")
+
+    path = Path(dest)
+    if path.is_symlink():
+        raise ValueError(f"unsafe context destination: {dest!r}")
+
+    if os.name == "nt":
+        try:
+            attributes = os.lstat(path).st_file_attributes
+        except OSError:
+            attributes = 0
+        if attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT (junction or symlink)
+            raise ValueError(f"unsafe context destination: {dest!r}")
+
+    resolved = path.resolve()
+    if resolved == Path(resolved.anchor):
+        raise ValueError(f"unsafe context destination: {dest!r}")
+    return path
 
 
 @dataclass
@@ -119,6 +144,7 @@ def build(
     recorded as a stage error; only the trajectory and deliverable readers are caught,
     because their failure is itself evidence.
     """
+    dest = _check_dest(dest)
     try:
         return _build(
             dest,

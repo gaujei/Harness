@@ -17,4 +17,4 @@
 | D-9 | 評分者 marker 進入 stage 錯誤訊息後污染後續 composition（agg1 報 could not build evidence） | xfail strict | 已修（WIN-FIX-D9D10，審查 PASS） |
 | D-10 | run_sequential 同 D-9：grader marker 進 decisions 污染後續 c1、c2（與 D-9 同根因，一起修） | xfail strict | 已修（WIN-FIX-D9D10，審查 PASS） |
 | D-11 | `shutil.which("claude")` 先找到桌面版啟動殼 claude.cmd（rc 9009）；需可指定 claude 路徑 | 煙霧測試發現 | 已修（WIN-FIX-D11，審查 PASS；真 claude 重跑待老闆） |
-| D-12 | context.build 開頭 rmtree(dest)：dest 為 symlink／磁碟根目錄／空字串時的既有風險（非 D-6 新增；JEV-20261204-008 判不算 D-6 缺口，記待辦） | 無測試 | 待辦，老闆決定要不要開加固單 |
+| D-12 | context.build 開頭 rmtree(dest)：dest 為 symlink／磁碟根目錄／空字串時的既有風險（非 D-6 新增；JEV-20261204-008 判不算 D-6 缺口，記待辦） | 已修（fix/win-d12，2026-12-04，344 passed） | 已結 |
