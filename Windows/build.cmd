@@ -180,6 +180,12 @@ set "TMPD=%TEMP%\h2selftest_!_%RANDOM%%RANDOM%"
 mkdir "%TMPD%" 2>nul
 if not exist "%TMPD%" goto selffail_setup
 set "SELFTEST_PATH=%PATH%"
+rem Write independent UTF-8 expectations before run_build can restore the code page.
+rem /g reads pattern bytes from files; /l /x requires the complete literal line.
+> "%TMPD%\case_guard.expected" echo 案例數減少: 實際 1，檔案 2
+if errorlevel 1 goto selftest_fail
+> "%TMPD%\case_more.expected" echo 請更新 case_count.txt 為 2
+if errorlevel 1 goto selftest_fail
 > "%TMPD%\fake_cmake_ok.cmd" (
   echo @echo off
   echo if /i "%%~1"=="--version" echo cmake version 3.25.0
@@ -236,6 +242,7 @@ set "BAD=0"
 if "%RC%"=="0" set "BAD=1"
 "%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT=1" "%TMPD%\case_guard.out" >nul || set "BAD=1"
 "%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT_DECREASED actual=1 expected=2" "%TMPD%\case_guard.out" >nul || set "BAD=1"
+"%SystemRoot%\System32\findstr.exe" /l /x /g:"%TMPD%\case_guard.expected" "%TMPD%\case_guard.out" >nul || set "BAD=1"
 if "%BAD%"=="1" (
   echo test_case_count_guard FAIL, exit code %RC%
   type "%TMPD%\case_guard.out"
@@ -357,6 +364,7 @@ set "BAD=0"
 if not "%RC%"=="0" set "BAD=1"
 "%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT=2" "%TMPD%\case_more.out" >nul || set "BAD=1"
 "%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT_UPDATE_REQUIRED value=2" "%TMPD%\case_more.out" >nul || set "BAD=1"
+"%SystemRoot%\System32\findstr.exe" /l /x /g:"%TMPD%\case_more.expected" "%TMPD%\case_more.out" >nul || set "BAD=1"
 "%SystemRoot%\System32\fc.exe" /b "%TMPD%\case_more.before" "%TMPD%\case_more.txt" >nul || set "BAD=1"
 if "%BAD%"=="1" (
   echo test_case_count_more_prints_hint FAIL, exit code %RC%
