@@ -143,10 +143,12 @@ if errorlevel 1 (
 echo CASE_COUNT=%CASE_COUNT%
 if %CASE_COUNT% LSS %CASE_EXPECTED% (
   echo 案例數減少: 實際 %CASE_COUNT%，檔案 %CASE_EXPECTED%
+  echo CASE_COUNT_DECREASED actual=%CASE_COUNT% expected=%CASE_EXPECTED%
   exit /b 1
 )
 if %CASE_COUNT% GTR %CASE_EXPECTED% (
   echo 請更新 case_count.txt 為 %CASE_COUNT%
+  echo CASE_COUNT_UPDATE_REQUIRED value=%CASE_COUNT%
 )
 if not %CASE_COUNT% GTR %CASE_EXPECTED% echo CASE_COUNT marker check passed
 echo ASAN=%ASANTXT%
@@ -154,18 +156,17 @@ chcp %OLDCP%>nul
 exit /b 0
 
 :validate_case_file
-setlocal EnableDelayedExpansion
-rem Delayed expansion starts only after reading, so ! remains data and is rejected below.
+setlocal DisableDelayedExpansion
 set "CASE_TRIMMED="
-for /f "tokens=*" %%n in ("!CASE_RAW!") do set "CASE_TRIMMED=%%n"
-if not defined CASE_TRIMMED exit /b 1
-for /f "delims=0123456789" %%z in ("!CASE_TRIMMED!") do exit /b 1
-if "!CASE_TRIMMED:~0,1!"=="0" exit /b 1
-for /f "delims=" %%n in ("!CASE_TRIMMED!") do (
-  endlocal
-  set "CASE_EXPECTED=%%n"
-  exit /b 0
-)
+for /f "tokens=*" %%n in ("%CASE_RAW%") do set "CASE_TRIMMED=%%n"
+if not defined CASE_TRIMMED goto validate_case_file_fail
+for /f "delims=0123456789" %%z in ("%CASE_TRIMMED%") do goto validate_case_file_fail
+if "%CASE_TRIMMED:~0,1%"=="0" goto validate_case_file_fail
+endlocal & set "CASE_EXPECTED=%CASE_TRIMMED%"
+exit /b 0
+
+:validate_case_file_fail
+endlocal
 exit /b 1
 
 :fail
@@ -175,7 +176,7 @@ exit /b 1
 rem ---- Self tests use temporary marker files and do not change tracked files.
 :selftest
 set "HARNESS2_SELFTEST_CHILD=1"
-set "TMPD=%TEMP%\h2selftest_%RANDOM%%RANDOM%"
+set "TMPD=%TEMP%\h2selftest_!_%RANDOM%%RANDOM%"
 mkdir "%TMPD%" 2>nul
 if not exist "%TMPD%" goto selffail_setup
 set "SELFTEST_PATH=%PATH%"
@@ -234,6 +235,7 @@ set "RC=%ERRORLEVEL%"
 set "BAD=0"
 if "%RC%"=="0" set "BAD=1"
 "%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT=1" "%TMPD%\case_guard.out" >nul || set "BAD=1"
+"%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT_DECREASED actual=1 expected=2" "%TMPD%\case_guard.out" >nul || set "BAD=1"
 if "%BAD%"=="1" (
   echo test_case_count_guard FAIL, exit code %RC%
   type "%TMPD%\case_guard.out"
@@ -270,7 +272,7 @@ set "HARNESS2_CTEST="
 set "HARNESS2_SELFTEST="
 set "HARNESS2_BUILD_DIR="
 set "RL_CHECK="
-> "%TMPD%\case_bad.txt" echo bad^^^!
+> "%TMPD%\case_bad.txt" echo 1!
 set "HARNESS2_CMAKE=%TMPD%\fake_cmake_ok.cmd"
 set "HARNESS2_CTEST=%TMPD%\ctest.cmd"
 set "HARNESS2_CASE_FILE=%TMPD%\case_bad.txt"
@@ -283,8 +285,20 @@ set "BAD=0"
 if "%RC%"=="0" set "BAD=1"
 "%SystemRoot%\System32\findstr.exe" /c:"CASE_COUNT file error:" "%TMPD%\case_bad.out" >nul || set "BAD=1"
 if "%BAD%"=="1" (
-  echo test_case_count_bad_file FAIL, exit code %RC%
+  echo test_case_count_bad_file FAIL, trailing-bang exit code %RC%
   type "%TMPD%\case_bad.out"
+  goto selftest_fail
+)
+
+> "%TMPD%\case_bad.txt" echo !1
+call :run_build > "%TMPD%\case_bad_leading.out" 2>&1
+set "RC=%ERRORLEVEL%"
+set "BAD=0"
+if "%RC%"=="0" set "BAD=1"
+"%SystemRoot%\System32\findstr.exe" /c:"CASE_COUNT file error:" "%TMPD%\case_bad_leading.out" >nul || set "BAD=1"
+if "%BAD%"=="1" (
+  echo test_case_count_bad_file FAIL, leading-bang exit code %RC%
+  type "%TMPD%\case_bad_leading.out"
   goto selftest_fail
 )
 
@@ -342,7 +356,7 @@ set "RC=%ERRORLEVEL%"
 set "BAD=0"
 if not "%RC%"=="0" set "BAD=1"
 "%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT=2" "%TMPD%\case_more.out" >nul || set "BAD=1"
-"%SystemRoot%\System32\findstr.exe" /c:"case_count.txt" "%TMPD%\case_more.out" >nul || set "BAD=1"
+"%SystemRoot%\System32\findstr.exe" /x /c:"CASE_COUNT_UPDATE_REQUIRED value=2" "%TMPD%\case_more.out" >nul || set "BAD=1"
 "%SystemRoot%\System32\fc.exe" /b "%TMPD%\case_more.before" "%TMPD%\case_more.txt" >nul || set "BAD=1"
 if "%BAD%"=="1" (
   echo test_case_count_more_prints_hint FAIL, exit code %RC%
