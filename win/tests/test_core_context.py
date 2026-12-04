@@ -18,6 +18,9 @@ Only temporary directories (tmp_path) are used. No real claude/opencode/bun is c
 the benchmark adapter is the fake in tests/fixtures/fake_adapter.py.
 """
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -48,6 +51,72 @@ def _rollout(root: Path, label: str) -> RunView:
     run_dir = root / "runs" / label
     run_dir.mkdir(parents=True, exist_ok=True)
     return RunView(label=label, run_id=label, run_dir=run_dir, ok=True, delivered=True)
+
+
+def test_build_rejects_empty_and_dot_dest(tmp_path, make_bench_spec, monkeypatch):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    monkeypatch.chdir(tmp_path)
+
+    for dest in ("", ".", "  "):
+        with pytest.raises(ValueError, match="unsafe context destination"):
+            build(dest, adapter, "t1")
+
+
+def test_build_rejects_symlink_dest(tmp_path, make_bench_spec):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        build(link, adapter, "t1")
+
+
+def test_build_rejects_root_dest(tmp_path, make_bench_spec, monkeypatch):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+
+    def fail_rmtree(*args, **kwargs):
+        raise AssertionError("rmtree must not run for a root destination")
+
+    monkeypatch.setattr(shutil, "rmtree", fail_rmtree)
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        build(Path(tmp_path.anchor), adapter, "t1")
+
+
+def test_build_rejects_junction_dest(tmp_path, make_bench_spec):
+    if os.name != "nt":
+        pytest.skip("junctions require Windows")
+
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(target)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"cannot create junction: {result.stderr or result.stdout}")
+
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        build(junction, adapter, "t1")
+
+
+def test_build_normal_dest_unchanged(tmp_path, make_bench_spec):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    dest = tmp_path / "dest"
+    _write(dest / "stale.txt", "stale")
+
+    tree = build(dest, adapter, "t1")
+
+    assert tree.root == dest
+    assert (dest / "task.md").exists()
+    assert not (dest / "stale.txt").exists()
 
 
 # ---------------------------------------------------------------------------------------
