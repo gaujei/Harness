@@ -2,7 +2,7 @@
 
 # 派工稿：Windows 版 任務 2 WIN-BUILD-02 案例數守門
 
-狀態：**草案，待 JEV 定等級、老闆簽開工令。**
+狀態：**草案 v0.2（第 1 輪計畫審查 FAIL，補兩點：自測前清除 HARNESS2_CMAKE、路徑含 ! 的延遲展開陷阱；待重審、JEV 定等級、老闆簽開工令。）**
 日期：2026-12-05
 依據：`Windows/docs/計畫書-Windows版.md` v0.2.1（審查第 2 輪 PASS）任務 2；`Windows/docs/交接-2026-12-02-任務1完成.md`。
 分支：從 `feat/win-build-01` 切 `feat/win-build-02`（任務 2 要改任務 1 的 `build.cmd`，而任務 1 還沒進 develop）。
@@ -33,7 +33,7 @@
    - 案例數 > 檔案值：通過，印「請更新 case_count.txt 為 <n>」，**不改寫檔案**。
    - 檔案不存在或內容不是正整數：失敗，訊息指出是哪個檔、什麼問題。
 6. 自測：在 `build.cmd --selftest` 加入三個自測（用暫存檔、`HARNESS2_CASE_FILE`，不動版控檔），名稱照下表，各印 `<名稱> PASS` 或 `FAIL`：`test_case_count_guard`、`test_case_count_bad_file`、`test_case_count_more_prints_hint`。既有 `test_build_rejects_old_cmake` 要保留且仍通過。
-7. 不用第三方庫、不下載。批次檔必須是 CRLF；中文訊息保持 UTF-8（沿用現有 chcp 65001 做法）。
+7. 自測每一項開始前，都要先清掉上一項留下的環境變數（尤其 `HARNESS2_CMAKE`、`HARNESS2_CASE_FILE`），避免互相污染。`build.cmd` 全域開了延遲展開（`!`），讀檔案內容與路徑時，要避免路徑或檔案內容含 `!` 時壞掉（例如讀數字前先用 `setlocal DisableDelayedExpansion` 的區段，或檢查內容只含數字）；案例數檔內容含 `!` 一律當非法。不用第三方庫、不下載。批次檔必須是 CRLF；中文訊息保持 UTF-8（沿用現有 chcp 65001 做法）。
 8. 不做任務 3 以後的事；不碰 `macOS/`、`win/`、上游 `harness2C++`。
 
 ## 審核標準（照計畫書任務 2）
