@@ -72,7 +72,10 @@ def _cmd_switch(alias: str) -> int:
     from ..platform.model_manager import list_available_models, switch_model
 
     if alias not in list_available_models():
-        print(f"unknown model alias {alias!r}; choose from {list_available_models()}", file=sys.stderr)
+        print(
+            f"unknown model alias {alias!r}; choose from {list_available_models()}",
+            file=sys.stderr,
+        )
         return 2
     ok, message = switch_model(alias)
     print(message)

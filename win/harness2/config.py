@@ -24,6 +24,9 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent if (PKG.parent / "pyproject.toml").is_file() else Path.cwd()
 THIRD_PARTY = ROOT / "third_party"
+# Version of the JSON files the sweep writes for other processes (sweep.json, summary.json).
+# Bump it when a key is renamed or its meaning changes; readers must refuse unknown versions.
+JSON_SCHEMA_VERSION = 1
 DEPENDENCIES = ROOT / "dependencies"
 
 
