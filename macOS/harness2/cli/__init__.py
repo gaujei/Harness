@@ -38,6 +38,7 @@ _FORWARDED = {
     "check": "check",
     "demo": "demo",
     "bridge": "bridge",
+    "pack": "pack",
 }
 _LOCAL = ("status", "switch", "unload", "check-env")
 
