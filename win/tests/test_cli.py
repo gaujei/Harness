@@ -160,12 +160,12 @@ class TestCLICommands:
         result = main(["--bench", "jb"])
         assert result == 2
 
-    def test_setup_main_returns_zero(self):
-        """cli.setup.main() should return 0 for stub (prints message)."""
+    def test_setup_main_refuses_upstream_bench(self):
+        """cli.setup.main() refuses upstream-only benches with status 2."""
         from harness2.cli.setup import main
 
         result = main(["jb"])
-        assert result == 0
+        assert result == 2
 
     def test_bridge_main_returns_nonzero(self):
         """cli.bridge.main() should return non-zero for stub."""
