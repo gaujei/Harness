@@ -41,7 +41,8 @@ def fake_opencode_bin(tmp_path: Path) -> str:
     """
     wrapper = tmp_path / "fake_oc"
     wrapper.write_text(
-        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(_FAKE_OPENCODE_PATH)} \"$@\"\n",
+        f"#!/bin/sh\nexec {shlex.quote(sys.executable)} "
+        f"{shlex.quote(_FAKE_OPENCODE_PATH)} \"$@\"\n",
         encoding="utf-8",
     )
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

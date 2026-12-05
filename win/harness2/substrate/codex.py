@@ -19,8 +19,8 @@ Windows adaptation notes:
     - `runmark` imported from `runmark.py` (CORE-RUNMARK-01).
     - `tree` imported from `tree.py` (CORE-TREE-01/02).
     - `Install`, `Launcher`, `RunRequest` from `base.py` (SUB-BASE-01).
-    - Google Cloud `config` replaced with Windows-compatible defaults.
-    - `preflight()` stubbed: checks for Windows-compatible Codex installation.
+    - Defaults come from HARNESS2_CODEX_* environment variables.
+    - `preflight()` checks the Responses endpoint variables and the codex binary.
     - `exec_argv()` and `exec_env()` methods adapted for Windows defaults.
 
 Carries the c1..c8 surface (CODEX_SURFACE), the one install mode (codex_root: AGENTS.md,
@@ -44,7 +44,7 @@ from ..core import tree as HT
 from ..core.tree import SurfaceSpec
 from .base import Install, Launcher, RunRequest
 
-# Windows adaptation: replace Google Cloud config with Windows-compatible defaults
+# Defaults come from environment variables; unset means no endpoint configured.
 _EXE = ".exe" if os.name == "nt" else ""
 _DEFAULT_DATA_DIR = (
     Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
@@ -235,10 +235,7 @@ class CodexSubstrate:
         )
 
     def preflight(self, *, require_dist: bool = False, require_bridge: bool = False) -> None:
-        """Windows adaptation: check the CLI and Responses endpoint.
-
-        This is a stub that validates environment variables rather than the upstream
-        container configuration. Real launcher integration will override this method.
+        """Check the CLI and Responses endpoint: environment variables and the codex binary.
         """
         from urllib.parse import urlparse
 

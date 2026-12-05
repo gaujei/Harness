@@ -19,9 +19,9 @@ Windows adaptation notes:
     - `runmark` imported from `runmark.py` (CORE-RUNMARK-01).
     - `tree` imported from `tree.py` (CORE-TREE-01/02).
     - `Install`, `Launcher`, `RunRequest` from `base.py` (SUB-BASE-01).
-    - Google Cloud `config` replaced with Windows-compatible defaults.
-    - `run_argv()` stubbed: returns placeholder argv until real launcher integration.
-    - `preflight()` stubbed: checks for Windows-compatible OpenCode installation.
+    - Defaults come from HARNESS2_BUN_PATH, HARNESS2_OPENCODE_DIR and related variables.
+    - `run_argv()` returns the reference argv; the proposer builds its own launch command.
+    - `preflight()` checks the OpenCode checkout and bun.
 
 Carries the c1..c8 surface (OPENCODE_SURFACE), the three install modes, the bun-run CLI
 contract, and the one opencode event-stream trajectory renderer. The install modes are
@@ -48,7 +48,7 @@ from ..core import tree as HT
 from ..core.tree import SurfaceSpec
 from .base import Install, Launcher, RunRequest
 
-# Windows adaptation: replace Google Cloud config with Windows-compatible defaults
+# Defaults come from environment variables.
 _BUN_DEFAULT = Path(os.environ.get("HARNESS2_BUN_PATH", str(Path.home() / ".bun" / "bin" / ("bun.exe" if os.name == "nt" else "bun"))))
 _OPENCODE_DIR_DEFAULT = Path(os.environ.get("HARNESS2_OPENCODE_DIR", str(Path.home() / "workspaces" / "opencode")))
 _SOLVER_MODEL_OC_DEFAULT = os.environ.get("HARNESS2_SOLVER_MODEL_OC", "")
@@ -342,11 +342,7 @@ class OpencodeSubstrate:
         )
 
     def preflight(self) -> None:
-        """Windows adaptation: checks for OpenCode checkout and bun; starts nothing.
-
-        This is a stub that validates environment variables rather than the upstream
-        bun-based checkout layout. Real launcher integration will override this method.
-        """
+        """Check the OpenCode checkout and bun; starts nothing."""
         oc = _OPENCODE_DIR_DEFAULT
         if not (oc / "packages" / "opencode" / "src" / "index.ts").is_file():
             raise RuntimeError(
