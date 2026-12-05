@@ -13,7 +13,9 @@ if /i "%~1"=="--selftest" if /i not "%HARNESS2_SELFTEST_CHILD%"=="1" goto selfte
 if /i "%~1"=="--selftest-child" shift
 
 call :run_build
-exit /b %ERRORLEVEL%
+set "RC=%ERRORLEVEL%"
+chcp %OLDCP%>nul
+exit /b %RC%
 
 :run_build
 set "ROOT=%~dp0"
