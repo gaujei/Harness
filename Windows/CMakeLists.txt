@@ -19,4 +19,12 @@ if(MSVC)
 endif()
 
 enable_testing()
+
+add_library(harness2_platform STATIC
+  src/platform/platform.cpp
+)
+target_include_directories(harness2_platform PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
 add_subdirectory(tests)

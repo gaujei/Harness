@@ -1,2 +1,10 @@
 add_executable(test_smoke test_smoke.cpp)
 add_test(NAME test_smoke COMMAND test_smoke)
+
+add_executable(test_platform platform/test_platform.cpp)
+target_link_libraries(test_platform PRIVATE harness2_platform)
+
+add_test(NAME test_platform_detects_windows COMMAND test_platform detects_windows)
+add_test(NAME test_platform_version_api_failure COMMAND test_platform version_api_failure)
+add_test(NAME test_check_env_missing_tools COMMAND test_platform check_env_missing_tools)
+add_test(NAME test_check_env_found_returns_full_path COMMAND test_platform check_env_found_returns_full_path)
