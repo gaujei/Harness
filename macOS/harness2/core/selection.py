@@ -320,7 +320,8 @@ def run_selection(
     mission = "\n\n".join(
         [
             P.select(bp, len(pool), pool_kind=pool_kind, assets_note=a_line),
-            "# YOUR EVIDENCE\n\nIt is on disk. Read it -- do not answer from this message alone.\n\n"
+            "# YOUR EVIDENCE\n\n"
+            "It is on disk. Read it -- do not answer from this message alone.\n\n"
             "context/task.md                 the instructions\n"
             "context/source/                 task source materials, when supplied\n"
             f"context/candidates/<id>.md      one file per candidate: {ids}\n"

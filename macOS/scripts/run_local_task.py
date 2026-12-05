@@ -50,19 +50,22 @@ def task_section(task: str) -> str:
 
 def build_prompt(task: str, note: str = "") -> str:
     feedback = (
-        f"\nReviewer feedback from the previous attempt (fix exactly these, nothing else):\n{note}\n"
+        f"\nReviewer feedback from the previous attempt "
+        f"(fix exactly these, nothing else):\n{note}\n"
         if note else ""
     )
     return (
         f"You are the local executor for task {task} of this repository's development plan.\n"
-        f"The full task specification is in docs/開發計畫書.md. Its text is reproduced here:\n\n"
+        f"The full task specification is in docs/開發計畫書.md. "
+        f"Its text is reproduced here:\n\n"
         f"{task_section(task)}\n\n"
         f"{feedback}"
         "Rules:\n"
         "- Edit ONLY the files listed under 修改檔案 for this task.\n"
         "- Follow the 步驟 exactly. Do not add features that are not in the spec.\n"
         "- You cannot run shell commands or tests. Do not try.\n"
-        f"- When the edits are finished, change the 狀態 line of {task} in docs/開發計畫書.md "
+        f"- When the edits are finished, change the 狀態 line of {task} "
+        "in docs/開發計畫書.md "
         "to `- **狀態**: 🔍 待審查`, and fill its 完成紀錄 with the changed file names.\n"
         "- Do NOT set the status to ✅. The cloud reviewer does that after running tests.\n"
         "- If blocked, set 狀態 to ⛔ and write the problem in 阻塞紀錄, then stop.\n"
