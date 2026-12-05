@@ -39,11 +39,6 @@ from harness2.core.proposer import (
 )
 
 
-WINDOWS_ONLY = pytest.mark.skipif(
-    sys.platform != "win32",
-    reason="Windows cmd/bat shim fixtures are not executable on non-Windows hosts",
-)
-
 @pytest.fixture(autouse=True)
 def test_guard_no_real_cli(monkeypatch):
     """Tests never run a real claude/bun/opencode: those names resolve to fake paths."""
@@ -562,7 +557,6 @@ class TestClaudeCli:
         with pytest.raises(subprocess.TimeoutExpired):
             Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 1)
 
-    @WINDOWS_ONLY
     def test_claude_cli_resolves_cmd_shim(self, fake_cli, tmp_path):
         fake_cli.use(FAKE_CMD)
         fake_cli.set(stdout=OK_JSON)
@@ -570,7 +564,6 @@ class TestClaudeCli:
         assert out == ("ok", 0.02, "")
         assert fake_cli.cmds[-1][0].lower().endswith(".cmd")
 
-    @WINDOWS_ONLY
     def test_claude_cli_system_not_in_argv_on_cmd_shim(self, fake_cli, tmp_path):
         fake_cli.use(FAKE_CMD)
         fake_cli.set(stdout=OK_JSON)
@@ -644,13 +637,11 @@ def _work_dir(tmp_path: Path) -> Path:
 class TestOpenCode:
     """Proposer._opencode backend, Windows form (WIN-PROP task 4). Only fake bun runs."""
 
-    @WINDOWS_ONLY
     def test_opencode_reads_answer_file(self, fake_bun, tmp_path):
         fake_bun.set(answer="ans")
         cwd = _work_dir(tmp_path)
         assert Proposer(_oc_spec())._opencode(cwd, "mission", "", 30) == ("ans", 0.0, "")
 
-    @WINDOWS_ONLY
     def test_opencode_falls_back_to_stdout(self, fake_bun, tmp_path):
         event = '{"type":"text","part":{"type":"text","text":"from stdout"}}'
         fake_bun.set(stdout=event)
@@ -672,7 +663,6 @@ class TestOpenCode:
             Proposer(_oc_spec())._opencode(_work_dir(tmp_path), "mission", "", 30)
         assert "HARNESS2_BUN_PATH" in str(info.value)
 
-    @WINDOWS_ONLY
     def test_opencode_failure_err(self, fake_bun, tmp_path):
         fake_bun.set(rc=1)
         text, cost, err = Proposer(_oc_spec())._opencode(_work_dir(tmp_path), "mission", "", 30)
@@ -680,7 +670,6 @@ class TestOpenCode:
         assert cost == 0.0
         assert "rc=1" in err
 
-    @WINDOWS_ONLY
     def test_opencode_writes_mission_and_config(self, fake_bun, tmp_path):
         fake_bun.set(answer="a")
         cwd = _work_dir(tmp_path)
@@ -689,7 +678,6 @@ class TestOpenCode:
         config = json.loads((cwd / "opencode.json").read_text(encoding="utf-8"))
         assert config == {"agent": {"build": {"steps": 7}}}
 
-    @WINDOWS_ONLY
     def test_opencode_permission_json_windows_path(self, fake_bun, tmp_path):
         fake_bun.set(answer="a")
         cwd = _work_dir(tmp_path)
@@ -701,7 +689,6 @@ class TestOpenCode:
         }
         assert "\\" not in raw
 
-    @WINDOWS_ONLY
     def test_opencode_mission_not_in_argv(self, fake_bun, tmp_path):
         fake_bun.set(answer="a")
         cwd = _work_dir(tmp_path)
@@ -779,7 +766,6 @@ def test_claude_path_env_blank_ignored(monkeypatch, fake_cli, tmp_path):
     assert fake_cli.cmds[-1][0] == str(FAKE_PY)
 
 
-@WINDOWS_ONLY
 @pytest.mark.parametrize("ext", [".cmd", ".bat"])
 def test_claude_path_env_cmd_shim_still_stdin(monkeypatch, fake_cli, tmp_path, ext):
     monkeypatch.delenv(_CLAUDE_ENV, raising=False)
