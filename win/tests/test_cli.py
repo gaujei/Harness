@@ -132,12 +132,12 @@ class TestCLIHelpers:
 class TestCLICommands:
     """Test CLI command stubs."""
 
-    def test_check_main_returns_nonzero(self):
-        """cli.check.main() should return non-zero for stub."""
+    def test_check_main_refuses_upstream_bench(self):
+        """cli.check.main() refuses upstream-only benches with status 2."""
         from harness2.cli.check import main
 
         result = main(["--bench", "jb"])
-        assert result == 1
+        assert result == 2
 
     def test_demo_main_succeeds(self, tmp_path):
         """cli.demo.main() is implemented (deterministic, no model) and should succeed."""
