@@ -146,19 +146,19 @@ class TestCLICommands:
         result = main(["--output", str(tmp_path / "demo"), "--k", "1", "--mode", "parallel"])
         assert result == 0
 
-    def test_report_main_returns_nonzero(self):
-        """cli.report.main() should return non-zero for stub."""
+    def test_report_main_refuses_upstream_bench(self):
+        """cli.report.main() refuses upstream-only benches with status 2."""
         from harness2.cli.report import main
 
         result = main(["--bench", "jb"])
-        assert result == 1
+        assert result == 2
 
-    def test_judge_main_returns_nonzero(self):
-        """cli.judge.main() should return non-zero for stub."""
+    def test_judge_main_refuses_upstream_bench(self):
+        """cli.judge.main() refuses upstream-only benches with status 2."""
         from harness2.cli.judge import main
 
         result = main(["--bench", "jb"])
-        assert result == 1
+        assert result == 2
 
     def test_setup_main_returns_zero(self):
         """cli.setup.main() should return 0 for stub (prints message)."""
@@ -174,12 +174,12 @@ class TestCLICommands:
         result = main([])
         assert result == 1
 
-    def test_run_sweep_main_returns_nonzero(self):
-        """cli.run_sweep.main() should return non-zero for stub."""
+    def test_run_sweep_main_refuses_upstream_bench(self):
+        """cli.run_sweep.main() refuses upstream-only benches with status 2."""
         from harness2.cli.run_sweep import main
 
         result = main(["--bench", "jb"])
-        assert result == 1
+        assert result == 2
 
 
 # Import fixtures and pytest
