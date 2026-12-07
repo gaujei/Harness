@@ -53,17 +53,24 @@ def test_forwarded_command_reaches_its_module(monkeypatch):
     assert seen["argv"] == ["--bench", "lab"]
 
 
-def test_switch_rejects_unknown_alias(capsys):
-    assert main(["switch", "nope"]) == 2
-    assert "unknown model alias" in capsys.readouterr().err
-
-
-def test_unload_reports_result(monkeypatch, capsys):
+def test_switch_is_refused_and_touches_nothing(monkeypatch, capsys):
     import harness2.platform.model_manager as mm
 
-    monkeypatch.setattr(mm, "unload_all", lambda: True)
-    assert main(["unload"]) == 0
-    assert "unloaded" in capsys.readouterr().out
+    called = []
+    monkeypatch.setattr(mm, "switch_model", lambda alias: called.append(alias) or (True, "x"))
+    assert main(["switch", "35b"]) == 2
+    assert "disabled" in capsys.readouterr().err
+    assert called == []
+
+
+def test_unload_is_refused_and_touches_nothing(monkeypatch, capsys):
+    import harness2.platform.model_manager as mm
+
+    called = []
+    monkeypatch.setattr(mm, "unload_all", lambda: called.append(1) or True)
+    assert main(["unload"]) == 2
+    assert "disabled" in capsys.readouterr().err
+    assert called == []
 
 
 class TestDemo:
