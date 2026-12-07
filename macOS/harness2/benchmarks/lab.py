@@ -36,6 +36,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Mapping
 
+from ..core import sandbox
 from ..substrate.base import Install, Launcher, RunRequest
 
 
@@ -117,9 +118,14 @@ class _LabLauncher:
         # Run the solver
         start_time = datetime.now()
         try:
-            result = subprocess.run(
+            argv, env = sandbox.wrap_solver(
                 [sys.executable, "-m", "harness2.benchmarks.lab",
                  request.task_id, request.model],
+                ws_dir,
+            )
+            result = subprocess.run(
+                argv,
+                env=env,
                 cwd=ws_dir,
                 capture_output=True,
                 text=True,

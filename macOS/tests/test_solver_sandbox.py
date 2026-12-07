@@ -1,0 +1,36 @@
+# Copyright 2026 Harness² macOS Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Solver launches are wrapped in the OS-level write boundary (sandbox-exec)."""
+
+from __future__ import annotations
+
+import pytest
+
+from harness2.core import sandbox
+
+
+def test_wrap_solver_prefixes_sandbox_exec(tmp_path):
+    argv, env = sandbox.wrap_solver(["python3", "-c", "pass"], tmp_path)
+    assert argv[0] == sandbox.SANDBOX_EXEC
+    assert argv[1] == "-p"
+    assert argv[3:] == ["python3", "-c", "pass"]
+    assert env["TMPDIR"] == str(tmp_path / ".tmp")
+    assert (tmp_path / ".tmp").is_dir()
+
+
+def test_wrap_solver_refuses_without_sandbox_exec(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "SANDBOX_EXEC", str(tmp_path / "missing-sandbox-exec"))
+    with pytest.raises(sandbox.SandboxUnavailable):
+        sandbox.wrap_solver(["python3", "-c", "pass"], tmp_path)
