@@ -45,13 +45,14 @@
 - 要讓 marker 有意義，需要 harness 指紋（`harness_dir`）。目前 `schedule._one` 拿不到 harness 目錄，因為 materialise 在 adapter 內部。需要 adapter 回傳 install 或指紋，這是介面變更。
 - 在這之前，接線只會寫檔、不影響行為。
 
-## 7. 待決定
+## 7. 已決定（2026-12-08，使用者確認採建議）
 
-1. runner 放在哪裡（沿用 `jb_opencode_runner.py` 的結構，還是新增統一入口）。
-2. run 目錄的檔名與格式（第 4 節）。
-3. marker 的 harness 指紋從哪裡來（第 6 節）：由 adapter 回傳 install，或由排程自行計算。
-4. 要不要先為 demo 以外的 bench 補齊 adapter 介面（第 0 節），再接 runner。
-5. 實際跑模型前的老闆同意（M2）。
+1. runner 位置：沿用 `jb_opencode_runner.py` 的結構，每個 bench 一個 runner 模組，改為有 `__main__` 入口。
+2. run 目錄格式：`stream`（事件串流）與 `deliverable`（最終交付物），格式依 OpenCode 原生輸出。
+3. marker 的 harness 指紋：由 adapter 回傳 install，排程據此計算指紋。這是介面變更，尚未實作。
+4. 順序：先追補 adapter 介面（`delivered`、`trajectory`、`deliverable_text` 等），再接 runner。
+
+**阻擋**：repo 內沒有 `dataset/` 目錄（`macOS/dataset/main` 不存在），JobBench、lab、workbuddy 的任務格式無法對照。追補 adapter 前需要先確認資料集位置。
 
 ## 8. 不在本草稿範圍
 
