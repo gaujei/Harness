@@ -56,21 +56,21 @@ def test_forwarded_command_reaches_its_module(monkeypatch):
 def test_switch_is_refused_and_touches_nothing(monkeypatch, capsys):
     import harness2.platform.model_manager as mm
 
-    called = []
-    monkeypatch.setattr(mm, "switch_model", lambda alias: called.append(alias) or (True, "x"))
+    calls = []
+    monkeypatch.setattr(mm, "_run_llm", lambda args, **kw: calls.append(args))
     assert main(["switch", "35b"]) == 2
     assert "disabled" in capsys.readouterr().err
-    assert called == []
+    assert calls == []
 
 
 def test_unload_is_refused_and_touches_nothing(monkeypatch, capsys):
     import harness2.platform.model_manager as mm
 
-    called = []
-    monkeypatch.setattr(mm, "unload_all", lambda: called.append(1) or True)
+    calls = []
+    monkeypatch.setattr(mm, "_run_llm", lambda args, **kw: calls.append(args))
     assert main(["unload"]) == 2
     assert "disabled" in capsys.readouterr().err
-    assert called == []
+    assert calls == []
 
 
 class TestDemo:

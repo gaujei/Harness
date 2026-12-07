@@ -15,7 +15,7 @@
 """Tests for platform/ modules (TEST-02).
 
 macOS adaptation notes:
-    - Tests cover model_manager.py (model switching, status, unload).
+    - Tests cover model_manager.py (status, model aliases). Manual load, unload and switch are removed.
     - Tests verify environment detection and model alias resolution.
 """
 
@@ -102,24 +102,3 @@ class TestModelSwitching:
         for alias in ("moe", "35b", "27b"):
             assert alias in ALIAS_TO_ID
 
-    def test_unload_all(self, fake_llm):
-        calls, _ = fake_llm
-        assert mm.unload_all() is True
-        assert calls == [["off"]]
-
-    def test_load_model(self, fake_llm):
-        calls, _ = fake_llm
-        assert mm.load_model("27b") is True
-        assert calls == [["27b"]]
-
-    def test_switch_unloads_then_loads(self, fake_llm):
-        calls, _ = fake_llm
-        ok, msg = mm.switch_model("35b")
-        assert ok is True and "35b" in msg
-        assert calls == [["off"], ["35b"]]
-
-    def test_switch_reports_failure(self, fake_llm):
-        _, state = fake_llm
-        state["rc"] = 1
-        ok, msg = mm.switch_model("35b")
-        assert ok is False and "unload" in msg.lower()

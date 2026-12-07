@@ -115,57 +115,9 @@ def get_status() -> ModelStatus:
     return status
 
 
-def unload_all() -> bool:
-    """Unload all models from both LM Studio and Ollama.
-
-    Returns True if successful, False otherwise.
-    """
-    result = _run_llm(["off"])
-    return result.returncode == 0
-
-
-def load_model(alias: str) -> bool:
-    """Load a model by its alias.
-
-    Supported aliases:
-        - `moe` or `35b`: Qwen3.6 35B-A3B MLX (LM Studio)
-        - `27b`: Qwen3.8 27B MLX (LM Studio)
-        - `o64` or `ollama`: Qwen3.6 35B-MLX-64K (Ollama)
-
-    Returns True if successful, False otherwise.
-    """
-    result = _run_llm([alias])
-    return result.returncode == 0
-
-
 def list_available_models() -> list[str]:
     """List all available model aliases."""
     return ["moe", "35b", "27b", "o64", "ollama", "off"]
-
-
-def switch_model(target_alias: str) -> tuple[bool, str]:
-    """Switch to a specific model, unloading any currently loaded models first.
-
-    This is the recommended way to switch models, as it ensures
-    only one model is loaded at a time (important for memory-constrained systems).
-
-    Args:
-        target_alias: The model alias to load (e.g., 'moe', '27b', 'o64').
-
-    Returns:
-        A tuple of (success, message).
-    """
-    # First unload all models
-    unload_success = unload_all()
-    if not unload_success:
-        return False, "Failed to unload existing models"
-
-    # Then load the target model
-    load_success = load_model(target_alias)
-    if not load_success:
-        return False, f"Failed to load model: {target_alias}"
-
-    return True, f"Successfully switched to model: {target_alias}"
 
 
 def check_llm_available() -> bool:
