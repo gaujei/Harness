@@ -30,7 +30,7 @@ python3.13 -m venv .venv
 ## LM Studio 設定
 
 1. 在 LM Studio 下載模型，本專案測試過的是 `lmstudio-community/qwen3.6-35b-a3b-mlx`。
-2. 載入該模型。
+2. 不需要手動載入模型。Harness² 依請求的模型 id 由 LM Studio 即時載入；請勿用 `lms load`、`lms unload` 或伺服器 API 手動載入或卸載。
 3. 開啟本機伺服器（Developer 頁籤 → Start Server），預設埠號 1234。
 4. 確認伺服器與模型可用：
 
