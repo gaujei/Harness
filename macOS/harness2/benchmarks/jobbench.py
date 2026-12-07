@@ -38,7 +38,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..core import sandbox
 from ..substrate.base import Install, Launcher, RunRequest
 
 
@@ -92,59 +91,19 @@ class JobBenchAdapter:
 
 
 class _JobBenchLauncher:
+    _MODULE = "harness2.benchmarks.jb_opencode_runner"
+
     """Internal launcher for JobBench rollouts."""
 
     def __init__(self, install: Install, dataset_root: Path) -> None:
         self._install = install
         self._dataset_root = dataset_root
 
-    def launch(self, request: RunRequest) -> Mapping[str, Any]:
-        """Execute a JobBench rollout."""
-        task_file = self._dataset_root / f"{request.task_id}.json"
-        if not task_file.is_file():
-            return {"status": "error", "error": f"Task not found: {request.task_id}"}
+    def __call__(self, request: RunRequest, install: Install) -> list[Path]:
+        """Launcher entry point. Not implemented yet: the runner module has no entry point and
+        `run_task.py` is not in this repository. Fail loudly instead of reporting success."""
+        raise RuntimeError(
+            f"{self.__class__.__name__}: solver runner is not implemented "
+            f"({self._MODULE} has no entry point; task {request.task_ref!r} not run)"
+        )
 
-        with task_file.open("r", encoding="utf-8") as fh:
-            task_data = json.load(fh)
-
-        # Stage workspace
-        ws_dir = request.install.staging_dir / request.task_id
-        ws_dir.mkdir(parents=True, exist_ok=True)
-
-        # Copy task data
-        shutil.copy2(task_file, ws_dir / "task.json")
-
-        # Run the solver
-        start_time = datetime.now()
-        try:
-            argv, env = sandbox.wrap_solver(
-                [sys.executable, "-m", "harness2.benchmarks.jb_opencode_runner",
-                 request.task_id, request.model],
-                ws_dir,
-            )
-            result = subprocess.run(
-                argv,
-                env=env,
-                cwd=ws_dir,
-                capture_output=True,
-                text=True,
-                timeout=request.timeout_seconds,
-            )
-            duration = (datetime.now() - start_time).total_seconds()
-
-            return {
-                "status": "success" if result.returncode == 0 else "failure",
-                "returncode": result.returncode,
-                "stdout": result.stdout,
-                "stderr": result.stderr,
-                "duration_seconds": duration,
-                "timestamp": datetime.now().isoformat(),
-            }
-
-        except subprocess.TimeoutExpired:
-            duration = (datetime.now() - start_time).total_seconds()
-            return {
-                "status": "timeout",
-                "duration_seconds": duration,
-                "timestamp": datetime.now().isoformat(),
-            }
