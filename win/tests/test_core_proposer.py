@@ -22,6 +22,7 @@ Windows adaptation notes:
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -431,6 +432,15 @@ FAKE_CMD = FIXTURES / "fake_claude.cmd"
 OK_JSON = '{"result":"ok","total_cost_usd":0.02,"subtype":"success"}'
 
 
+def _make_posix_launcher(path: Path, script: Path) -> Path:
+    """Run the fake with this test's Python, passing argv and stdin through."""
+    python = shlex.quote(sys.executable)
+    script_arg = shlex.quote(str(script))
+    path.write_bytes(f'#!/bin/sh\nexec {python} {script_arg} "$@"\n'.encode("utf-8"))
+    path.chmod(0o700)
+    return path
+
+
 class _FakeCli:
     """Points `claude` at a fake CLI, records every subprocess command, and reads what it got."""
 
@@ -477,6 +487,14 @@ class _FakeCli:
 @pytest.fixture
 def fake_cli(monkeypatch, tmp_path):
     return _FakeCli(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def fake_claude_shim(tmp_path):
+    if os.name == "nt":
+        return FAKE_CMD
+    # Keep the .cmd suffix so the proposer still uses the shim's stdin path.
+    return _make_posix_launcher(tmp_path / FAKE_CMD.name, FAKE_PY)
 
 
 def _cli_spec(**kwargs):
@@ -557,15 +575,15 @@ class TestClaudeCli:
         with pytest.raises(subprocess.TimeoutExpired):
             Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 1)
 
-    def test_claude_cli_resolves_cmd_shim(self, fake_cli, tmp_path):
-        fake_cli.use(FAKE_CMD)
+    def test_claude_cli_resolves_cmd_shim(self, fake_cli, fake_claude_shim, tmp_path):
+        fake_cli.use(fake_claude_shim)
         fake_cli.set(stdout=OK_JSON)
         out = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
         assert out == ("ok", 0.02, "")
         assert fake_cli.cmds[-1][0].lower().endswith(".cmd")
 
-    def test_claude_cli_system_not_in_argv_on_cmd_shim(self, fake_cli, tmp_path):
-        fake_cli.use(FAKE_CMD)
+    def test_claude_cli_system_not_in_argv_on_cmd_shim(self, fake_cli, fake_claude_shim, tmp_path):
+        fake_cli.use(fake_claude_shim)
         fake_cli.set(stdout=OK_JSON)
         system = 'rules" & echo pwned > marker.txt\n%PATH% line two'
         mission = "do it"
@@ -598,7 +616,10 @@ class _FakeBun:
         )
         for name in ("ANSWER", "STDOUT", "STDERR", "RC", "SLEEP"):
             monkeypatch.delenv(f"FAKE_BUN_{name}", raising=False)
-        monkeypatch.setenv("HARNESS2_BUN_PATH", str(FAKE_BUN_CMD))
+        bun = FAKE_BUN_CMD
+        if os.name != "nt":
+            bun = _make_posix_launcher(tmp_path / "fake_bun", FIXTURES / "fake_bun.py")
+        monkeypatch.setenv("HARNESS2_BUN_PATH", str(bun))
 
     def set(self, **env):
         names = {"answer": "ANSWER", "stdout": "STDOUT", "stderr": "STDERR", "rc": "RC", "sleep": "SLEEP"}
@@ -770,7 +791,11 @@ def test_claude_path_env_blank_ignored(monkeypatch, fake_cli, tmp_path):
 def test_claude_path_env_cmd_shim_still_stdin(monkeypatch, fake_cli, tmp_path, ext):
     monkeypatch.delenv(_CLAUDE_ENV, raising=False)
     shim = tmp_path / f"claude{ext}"
-    shim.write_bytes(f'@python "{FAKE_PY}" %*\r\n'.encode("ascii"))
+    if os.name == "nt":
+        shutil.copyfile(FAKE_CMD, shim)
+        shutil.copyfile(FAKE_PY, tmp_path / FAKE_PY.name)
+    else:
+        _make_posix_launcher(shim, FAKE_PY)
     monkeypatch.setenv(_CLAUDE_ENV, str(shim))
     fake_cli.set(stdout=OK_JSON)
     system = 'rules" & echo pwned > marker.txt\n%PATH% line two'
