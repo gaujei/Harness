@@ -26,11 +26,15 @@ from .. import config
 def discover(bench: str, subset: str | None = None) -> dict[str, str]:
     """Return sorted task IDs mapped to their dataset-provided domain."""
     if bench == "jb":
+        # Upstream layout: <profession>/<taskN>/task_folder. The task id is "<profession>/<taskN>"
+        # (upstream's own format); the domain is the profession directory.
         root = config.jb_repo() / "dataset" / "main"
         tasks = {
-            p.stem: "jb"
-            for p in sorted(root.glob("*.json"))
-            if p.is_file()
+            f"{prof.name}/{task.name}": prof.name
+            for prof in sorted(root.iterdir())
+            if prof.is_dir()
+            for task in sorted(prof.iterdir())
+            if task.is_dir() and task.name.startswith("task") and (task / "task_folder").is_dir()
         }
     elif bench == "lab":
         root = config.lab_repo() / "dataset" / "main"
