@@ -40,6 +40,8 @@ from typing import Any, Mapping
 
 from .. import config
 from ..substrate.base import Install, Launcher, RunRequest
+from .tasks import discover_jb
+
 
 
 class JobBenchAdapter:
@@ -51,26 +53,31 @@ class JobBenchAdapter:
     def __init__(self, dataset_root: Path | None = None) -> None:
         self._dataset_root = dataset_root or (config.jb_repo() / "dataset" / "main")
 
-    def get_task(self, task_id: str) -> dict[str, Any] | None:
-        """Load a task by ID."""
-        task_file = self._dataset_root / f"{task_id}.json"
-        if task_file.is_file():
-            with task_file.open("r", encoding="utf-8") as fh:
-                return json.load(fh)
-        return None
+    def tasks(self, split: str = "all") -> list[str]:
+        """Task ids as "<profession>/<taskN>" (upstream format), from the dataset on disk."""
+        return list(discover_jb(self._dataset_root))
 
-    def list_tasks(self, subset: str | None = None) -> dict[str, str]:
-        """List all tasks, optionally filtered by subset."""
-        tasks: dict[str, str] = {}
-        if subset:
-            subset_dir = self._dataset_root / subset
-            if subset_dir.is_dir():
-                for p in sorted(subset_dir.glob("*.json")):
-                    tasks[p.stem] = "jb"
-        else:
-            for p in sorted(self._dataset_root.glob("*.json")):
-                tasks[p.stem] = "jb"
-        return tasks
+    def domain_of(self, task_id: str) -> str:
+        """The profession directory is the domain."""
+        return task_id.split("/", 1)[0]
+
+    def task_prompt(self, task_id: str) -> str:
+        """The upstream prompt is the task folder's TASK_INSTRUCTIONS.txt."""
+        path = self._task_folder(task_id) / "TASK_INSTRUCTIONS.txt"
+        return path.read_text(encoding="utf-8")
+
+    def task_files(self, task_id: str) -> Path:
+        """The task's input directory (copied into each rollout workspace)."""
+        return self._task_folder(task_id)
+
+    def _task_folder(self, task_id: str) -> Path:
+        prof, _, task = task_id.partition("/")
+        if not prof or not task or "/" in task or ".." in (prof, task):
+            raise ValueError(f"not a JobBench task id: {task_id!r}")
+        folder = self._dataset_root / prof / task / "task_folder"
+        if not folder.is_dir():
+            raise FileNotFoundError(f"no task_folder for {task_id!r} under {self._dataset_root}")
+        return folder
 
     def create_launcher(self, install: Install) -> Launcher:
         """Create a launcher for JobBench."""

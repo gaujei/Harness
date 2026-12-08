@@ -23,19 +23,24 @@ from pathlib import Path
 from .. import config
 
 
+def discover_jb(root: Path) -> dict[str, str]:
+    """JobBench tasks under `root`: upstream's <profession>/<taskN> layout, keyed by that id.
+
+    A task is a <taskN> directory that contains a task_folder; the domain is the profession.
+    """
+    return {
+        f"{prof.name}/{task.name}": prof.name
+        for prof in sorted(root.iterdir())
+        if prof.is_dir()
+        for task in sorted(prof.iterdir())
+        if task.is_dir() and task.name.startswith("task") and (task / "task_folder").is_dir()
+    }
+
+
 def discover(bench: str, subset: str | None = None) -> dict[str, str]:
     """Return sorted task IDs mapped to their dataset-provided domain."""
     if bench == "jb":
-        # Upstream layout: <profession>/<taskN>/task_folder. The task id is "<profession>/<taskN>"
-        # (upstream's own format); the domain is the profession directory.
-        root = config.jb_repo() / "dataset" / "main"
-        tasks = {
-            f"{prof.name}/{task.name}": prof.name
-            for prof in sorted(root.iterdir())
-            if prof.is_dir()
-            for task in sorted(prof.iterdir())
-            if task.is_dir() and task.name.startswith("task") and (task / "task_folder").is_dir()
-        }
+        tasks = discover_jb(config.jb_repo() / "dataset" / "main")
     elif bench == "lab":
         root = config.lab_repo() / "dataset" / "main"
         tasks = {
