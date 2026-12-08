@@ -279,18 +279,7 @@ class TaskResult:
 
 
 def _task_inputs(adapter: BenchmarkAdapter, task_id: str) -> str | None:
-    """The task's own identity: its model-visible prompt plus its source material.
-
-    `None` when the adapter cannot supply them, which keeps the summary check off rather than
-    turning a missing task into a spurious invalidation.
-    """
-    try:
-        prompt = adapter.task_prompt(task_id)
-        files = getattr(adapter, "task_files", None)
-        files_dir = files(task_id) if callable(files) else None
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return runmark.inputs_fingerprint(prompt, files_dir)
+    return runmark.task_inputs(adapter, task_id)
 
 
 def _merged_status(merged: dict) -> str:
@@ -520,10 +509,14 @@ def _roll_bases(
         label, rid = label_rid
         try:
             rd = adapter.execute(task_id, None, rid)
-            # Write-only for now: no reader consumes run markers yet, and the harness fingerprint
-            # and task inputs are not available here (see docs/solver-runner-設計草稿, §6).
+            # Write-only for now: no reader consumes run markers yet (see docs/solver-runner-設計草稿).
             if Path(rd).is_dir():
-                runmark.mark_complete(Path(rd), run_id=rid)
+                runmark.mark_complete(
+                    Path(rd),
+                    run_id=rid,
+                    harness_dir=adapter.base_harness(),
+                    inputs=runmark.task_inputs(adapter, task_id),
+                )
             return RunView(
                 label=label, run_id=rid, run_dir=rd, ok=True, delivered=adapter.delivered(rd)
             )

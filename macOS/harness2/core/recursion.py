@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
-from . import context, prompts
+from . import context, prompts, runmark
 from . import tree as harness_tree
 from .ledger import Ledger
 from .proposer import Proposer, ProposerError
@@ -299,6 +299,15 @@ def _roll(
     try:
         rd = adapter.execute(task_id, hdir, run_id)
         exists = Path(rd).exists()
+        if exists and Path(rd).is_dir():
+            # Completion marker with the harness that produced this rollout (write-only; see
+            # docs/solver-runner-設計草稿).
+            runmark.mark_complete(
+                Path(rd),
+                run_id=run_id,
+                harness_dir=hdir if hdir is not None else adapter.base_harness(),
+                inputs=runmark.task_inputs(adapter, task_id),
+            )
         rv = RunView(
             label=label,
             run_id=run_id,
