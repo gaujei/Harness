@@ -509,14 +509,6 @@ def _roll_bases(
         label, rid = label_rid
         try:
             rd = adapter.execute(task_id, None, rid)
-            # Write-only for now: no reader consumes run markers yet (see docs/solver-runner-設計草稿).
-            if Path(rd).is_dir():
-                runmark.mark_complete(
-                    Path(rd),
-                    run_id=rid,
-                    harness_dir=adapter.base_harness(),
-                    inputs=runmark.task_inputs(adapter, task_id),
-                )
             return RunView(
                 label=label, run_id=rid, run_dir=rd, ok=True, delivered=adapter.delivered(rd)
             )

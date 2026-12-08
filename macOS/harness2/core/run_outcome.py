@@ -61,7 +61,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pass
 
 
-def run_bounded(argv, *, cwd, env, timeout, drain_grace, max_bytes):
+def run_bounded(argv, *, cwd, env, timeout, drain_grace, max_bytes, marker_metadata=None):
     """Run argv and return the same dict written to result.json.
 
     ``timeout`` is the execution limit in seconds. After timeout, or after
@@ -230,7 +230,7 @@ def run_bounded(argv, *, cwd, env, timeout, drain_grace, max_bytes):
 
     if result["output_complete"]:
         try:
-            _atomic_json(marker, {"output_complete": True})
+            _atomic_json(marker, {**dict(marker_metadata or {}), "output_complete": True})
         except OSError as exc:
             marker.unlink(missing_ok=True)
             incomplete(f"marker_write_error: {exc}")
