@@ -1,244 +1,404 @@
-文件等級：待老闆核定（等級採總表正文 D0～D5；未核定前不得派工）
+文件等級：待老闆核定（D0～D5，總表正文用語；未核定前不得派工）
 
-# 派工稿／計畫書：JobBench OpenCode runner（T1～T6）
 
-狀態：計畫草稿，待實作、定級及審查；未具派工條件。依 BENCH-B「完整移植」決定，本計畫屬於 jobbench 的最小執行路徑。
-日期：2026-12-09
-依據：原 JobBench OpenCode runner 實作計畫書；`macOS/docs/開發計畫書.md` 的 BENCH-B；格式參考 `Windows/docs/派工稿-任務2-WIN-BUILD-02.md`。
-基底提交：待確認；目前工作樹 HEAD 為 `4cda2fdb7947f735be766a67cd974c514b5702e7`，不代表已核定為派工基底。
-分支：派工分支及其起點待確認；目前工作樹為 `jb-opencode-runner`。
+# 計畫書：JobBench OpenCode runner（T1～T6）
+
+**狀態：計畫草稿；未具派工條件。**  
+**正式任務 ID：待填。**  
+**派工分支：待填。**  
+**基底提交：待填。**
+
+本稿只提出實作與驗收草案。測試名稱、命令和介面均未執行或驗證；不代表功能已完成。
 
 ## 老闆原話
 
-待老闆填入。只有老闆可填；格式為「老闆 YYYY-MM-DD 原話：『……』，出處：……」。找不到原文就留待補，不得以轉述冒充原話。
+- 原話：待老闆填。
+- 日期：待老闆填。
+- 出處：待老闆填。
 
-原話：待老闆填入
-出處：待老闆填入
-
-## 文件等級與任務定級（待核定）
-
-- 文件等級：待老闆核定（D0～D5，總表正文用語）。
-- 任務定級：由 JEV 提出，老闆核定。
-
-| 任務 | JEV 建議等級 | 老闆核定 |
-|---|---|---|
-| T1 假的 opencode 執行檔 | 待 JEV 提出 | 待老闆核定 |
-| T2 run_rollout | 待 JEV 提出 | 待老闆核定 |
-| T3 marker 規則 | 待 JEV 提出 | 待老闆核定 |
-| T4 入口與退出碼 | 待 JEV 提出 | 待老闆核定 |
-| T5 launcher 與 adapter | 待 JEV 提出 | 待老闆核定 |
-| T6 package-data | 待 JEV 提出 | 待老闆核定 |
-
-## 一句話
-
-讓 JobBench 的一個 rollout 在獨立 run 目錄執行任務，保存輸出與交付物，並依 `run_bounded` 規則發布 marker。
-
-## 七欄接案單
-
-| 欄 | 內容 |
-|---|---|
-| 案名 | JobBench OpenCode runner |
-| 任務 | T1～T6，依序執行；正式任務 ID 待確認 |
-| 難易 | 採總表正文 D0～D5。T1～T6 的等級由 JEV 提出，老闆核定；未核定前不得派工 |
-| 作者（工人） | 由 JEV 依定級提出人選，老闆確認 |
-| 審查 | 計畫審查者：須與作者不同，等級高一級（最高級則同級）；最終獨立審查者：由 JEV 依定級提出，老闆確認 |
-| 分支 | 派工分支及起點待確認；不推送、不碰 main |
-| 時限 | 作者與審查時限待確認；開始時間待實際執行時記錄 |
-| 能否拆單 | 已列 T1～T6；各任務能否再拆及是否拆單待評估與裁定 |
+只填老闆原文，不以轉述冒充。
 
 ## 目的
 
-讓 JobBench 的一個 rollout 能在獨立 run 目錄中，以 OpenCode 執行一個任務，產生 `stream.jsonl` 與 `deliverable/`，並經 `run_outcome.run_bounded` 發布 marker。
+讓 JobBench 的單次 rollout 在獨立 run 目錄執行，保存 OpenCode 事件串流和交付物，並由 `run_bounded` 依輸出完整性發布 marker。
+
+本案是 BENCH-B「完整移植」中的最小執行路徑，不代表整個 JobBench 已完成移植。
 
 ## 範圍外
 
-`score` 判分的新實作（沿用既有 `compute_score`，見「待確認及派工阻塞」）、真實 OpenCode／模型執行（測試一律使用假的執行檔）、codex 路徑、lab 與 workbuddy。
+- 新增 rubric 判分；**保留既有 `compute_score` 的行為**。
+- 真實 OpenCode、模型或基準資料的執行。
+- 下載資料、安裝依賴、連網測試。
+- Codex、lab、workbuddy 路徑。
+- 網路封鎖實作。
+- 修改上游唯讀副本。
+- 本次提交、推送或合併。
 
-## 給工人的話（說人話）
+真實基準執行另須老闆明確同意、隔離環境與網路封鎖；不得在主環境下載基準資料或安裝依賴。
 
-- 依序處理 T1～T6；設計依第 3 節，逐項依審核表驗證。
-- 測試只使用假的執行檔，不呼叫真實 opencode、任何模型或連網；不下載資料或安裝依賴。
-- 不提交；遇到待確認事項或原設計與既有介面衝突時停下回報，不自行假定。
-- 下列「大概改哪裡」是規劃，不等於已核定的修改檔案清單；派工前須確認實際允許修改的檔案。
+## 派工與前置條件
 
-## 2. 已有的前提
+| 欄位 | 內容 |
+|---|---|
+| 文件等級 | 待老闆核定 |
+| T1～T6 定級 | 待 JEV 提出、老闆核定；均為待填 |
+| 作者 | 待 JEV 依定級提出、老闆確認；人選待填 |
+| 計畫審查者 | 待填；與作者不同，等級高一級，作者為最高級時同級 |
+| 最終獨立審查者 | 待 JEV 依定級提出、老闆確認；人選與等級待填，不得由作者自審 |
+| 派工分支及基底提交 | 均待填；不得把目前工作樹資訊當成已核定基底 |
+| 時限 | 待填 |
+| 可否拆單 | 待評估及裁定；不得自行拆單派工 |
+| 允許修改檔案清單 | 待核定；下文路徑均為規劃，不是授權清單 |
 
-- `harness2/third_party/jb_runner/harness_baseline_oc/`：上游 baseline harness，含 `systemprompt.md`（commit `4cda2fd`）。
-- `harness2/core/run_outcome.py`：`run_bounded` 與 marker 規則（commit `3dff01d`）。
-- `harness2/core/sandbox.py`：`wrap_solver`（commit `1844896`）。
-- `harness2/substrate/opencode.py`：`_scrub_env`、`_provider_keys`。
-- `harness2/benchmarks/jobbench.py`：adapter 已能列出任務、讀取 `TASK_INSTRUCTIONS.txt`、回傳 `task_folder`。
+同專案同時一件事、一位工人。任務依 T1→T6 順序進行；前項未通過不得進下一項。計畫審查須先解決未通過或有條件的項目，才可派工。
 
-## 3. 設計
+本稿第一行尚非已核定的四種文件等級之一；老闆原話、定級、人選、分支、基底及下列介面阻塞均未完成，**不得派工**。
 
-### 3.1 run 目錄格式（已決定）
-```
+## 已決定的執行契約
+
+以下為已決定的部分。標為「阻塞」的項目未決，派工前必須解決，不得自行假定。
+
+### run 目錄
+
+```text
 <run_dir>/
-  task/          任務輸入（複製自 task_folder）
-  harness/       baseline harness（複製自 third_party）
-  deliverable/   交付物（由 OpenCode 寫入）
-  stream.jsonl   OpenCode 的 JSON 事件串流（即 stdout）
-  result.json    run_bounded 寫入
-  marker.json    僅在輸出完整時由 run_bounded 發布
+  task/           任務輸入，複製自 task_folder
+  harness/        本次使用的 harness
+  deliverable/    solver 交付物
+  stream.jsonl    solver stdout 的 JSON 事件串流
+  result.json     run_bounded 執行結果
+  marker.json     僅輸出完整時發布
 ```
 
-### 3.2 執行
-- `run_rollout(task_folder, run_dir, *, model, base_harness, timeout, drain_grace, max_bytes)`。
-- 命令：`opencode run --format json -m <model> <提示詞>`，提示詞取自 `task/TASK_INSTRUCTIONS.txt`，並要求交付物寫入 `deliverable/`。
-- 一律經 `sandbox.wrap_solver` 包裝，寫入範圍限制在 run 目錄。
-- 經 `run_bounded` 執行；環境只保留提供者金鑰（沿用 `_scrub_env`、`_provider_keys`）。
+`run_bounded` 目前另使用 `stdout.txt`、`stderr.txt`；是否保留這些檔案及如何銜接 `stream.jsonl`，見下方阻塞事項。
 
-### 3.3 無人值守的權限（已決定：不使用 `--auto`）
-- 不使用 `--auto`。接受可能因權限提示而卡住的風險。
-- 執行時遇到權限提示，視為未完成（見 3.5 的退出碼 4 或 5），不得自動核准。
-- 不得為了避免卡住而移除沙箱或放寬權限。
-- 若日後要評估 `--auto`，須先核實效果與防護證據，另行決定。
+### 執行與權限
 
-### 3.4 網路
-JobBench 的資料公開於 Hugging Face，RUBRICS 可能被 solver 取得。本計畫不實作網路封鎖，列為風險（見第 6 節）。
+- 命令形式：`opencode run --format json -m <model> <提示詞>`。
+- 提示詞讀自 `task/TASK_INSTRUCTIONS.txt`，並要求交付物寫入 `deliverable/`。
+- 一律經 `sandbox.wrap_solver` 包裝，OS 沙箱寫入範圍限制在 run 目錄；沙箱不可用就停止，不得降級成無沙箱執行。
+- 以 `run_bounded` 控制執行時間及輸出收集。
+- 沿用 `_scrub_env`、`_provider_keys`，保留必要環境變數及對應提供者設定。
+- **實作前置修正：** 目前 `sandbox.wrap_solver` 回傳的是 `dict(os.environ)` 加上 TMPDIR，即完整繼承的環境，未做清理。必須先修正為只保留白名單變數，才可接上 runner；在此之前不得使用 `wrap_solver` 執行 solver。
+- **不使用 `--auto`，不自動核准權限。** 遇到權限提示即視為未完成：逾時可回傳 4，非零結束可回傳 5；不得因程序退出碼為 0 就忽略已知權限提示。
+- 不得為避免卡住而移除沙箱或放寬權限。權限提示的可靠辨識方式尚未確定，是派工阻塞；不得宣稱已處理所有提示。
 
-### 3.5 入口
-- `python -m harness2.benchmarks.jb_opencode_runner <task_id> <model> <run_dir>`。
-- 退出碼（已決定採細分）：
-  - 0：solver 成功結束，輸出完整保存，marker 已發布。
-  - 2：參數或 task_id 無效。
-  - 3：啟動失敗或內部錯誤。
-  - 4：執行逾時（輸出仍會盡量保存，marker 是否發布依 run_outcome 規則）。
-  - 5：solver 非零結束（含權限提示卡住後被判定失敗的情況）。
-  - 6：輸出不完整、stream 保存失敗或 marker 未發布。
-- 多種錯誤同時發生時，優先回傳 6；詳細原因寫入 result.json。
-- marker 只證明輸出保存完整，不代表 solver 成功；成功與否以退出碼與 result.json 的狀態為準。
+### 入口與退出碼
 
-### 3.6 adapter 與 launcher
-- `_JobBenchLauncher.__call__`：對每個 run_id 呼叫 `run_rollout`，回傳 run 目錄清單。model 由 adapter 建立 launcher 時傳入（`config.SOLVER_MODEL_OC`）。
-- `base_harness()`：回傳 `harness2/third_party/jb_runner/harness_baseline_oc`。
-- `validate_tree()`：harness 必須含 `systemprompt.md`。
-- `delivered`、`trajectory`、`deliverable_text`、`deliverable_files`：依 3.1 的格式實作。
+```text
+python -m harness2.benchmarks.jb_opencode_runner <task_id> <model> <run_dir>
+```
 
-### 3.7 打包（package-data）
-`pyproject.toml` 加入 package-data，讓 `harness2/third_party/**`（含 LICENSE、PROVENANCE.md）進入 wheel。以 setuptools 在本機建 wheel，確認內容（不連網）。
+| 退出碼 | 意義 |
+|---|---|
+| 0 | solver 成功結束、輸出完整保存，且 marker 已發布 |
+| 2 | 參數或 `task_id` 無效 |
+| 3 | 啟動失敗或內部錯誤 |
+| 4 | 執行逾時；盡量保存輸出，marker 依 `run_bounded` 規則決定 |
+| 5 | solver 非零結束，包括權限提示後被判定失敗 |
+| 6 | 輸出不完整、`stream.jsonl` 保存失敗或 marker 未發布 |
+
+**多種錯誤同時發生時，6 優先。** 其他錯誤同時發生的完整排序尚未決定，不得自行擴充為已核定規則。
+
+`run_bounded` 在啟動失敗時是否同時標記輸出不完整，**尚未驗證**；須由審查確認後，才能依上述優先序決定是否回傳 6。若在輸出收集前即發生啟動或內部錯誤，且尚無可判定的輸出完整性結果，回傳 3 的具體邊界須在派工前確認。
+
+詳細原因盡量寫入 `result.json`；若連結果檔都無法寫入，須以 stderr 回報，不能假稱已記錄。
+
+**marker 只證明輸出保存完整，不代表 solver 成功。** 非零退出或逾時仍可能有 marker；成功與否以退出碼及 `result.json` 狀態判斷。
+
+## 介面草案
+
+以下為待審查的簽名與回傳契約；與現有程式或核定介面衝突時停止，不自行改變既有呼叫契約。
+
+```python
+def run_rollout(
+    task_folder: Path,
+    run_dir: Path,
+    *,
+    model: str,
+    base_harness: Path,
+    timeout: float,
+    drain_grace: float,
+    max_bytes: int,
+) -> dict:
+    """回傳 run_bounded 的結果字典；正常情況與 result.json 對應。"""
+```
+
+- 結果至少沿用現有 `status`、`returncode`、`output_complete`、`incomplete_reason`。
+- 準備階段失敗、結果檔寫入失敗及權限提示辨識的回傳／例外方式待確認。
+- `run_dir` 須由本次獨占；既有內容、重複 run 與清理政策待確認，不得覆寫既有成果。
+- 來源目錄與目的目錄的路徑及符號連結安全政策須先核定。
+
+```python
+def main(argv: list[str] | None = None) -> int:
+    """解析入口參數，回傳上表退出碼；模組入口以該值結束。"""
+```
+
+```python
+def create_launcher(self, install: Install) -> Launcher: ...
+```
+
+```python
+class _JobBenchLauncher:
+    def __call__(self, request: RunRequest, install: Install) -> list[Path]:
+        """依 request.run_ids 次序回傳各自的 run 目錄。"""
+```
+
+- `RunRequest` 現有欄位為 `task_ref`、`run_ids`、`timeout`。
+- model 由 adapter 建立 launcher 時傳入 `config.SOLVER_MODEL_OC`；空值處理待確認。
+- 使用呼叫時的 `install.staging_dir` 作為本次 harness 的候選設計；不得默默改用 baseline 而忽略 install。
+- run 根目錄、`run_id` 路徑規則、重複 ID、部分失敗時回傳或例外方式待確認。不得以不安全的 `run_id` 寫出指定根目錄。
+
+```python
+def base_harness(self) -> Path:
+    """回傳打包後可存取的 harness_baseline_oc 目錄。"""
+
+def validate_tree(self, tree: dict[str, str]) -> None:
+    """有效時回傳 None；缺少 systemprompt.md 時 raise ValueError。"""
+
+def delivered(self, run_dir: Path) -> bool:
+    """判斷 deliverable/ 是否有可接受的交付物。"""
+
+def trajectory(self, run_dir: Path, *, obs_trunc: int) -> str:
+    """讀取 stream.jsonl，回傳可讀事件文字。"""
+
+def deliverable_text(self, run_dir: Path) -> str:
+    """回傳從交付物取得的可讀文字。"""
+
+def deliverable_files(self, run_dir: Path) -> dict[str, str]:
+    """回傳交付物相對名稱到可讀文字的對應。"""
+```
+
+`delivered` 的空檔案、子目錄與符號連結規則；文字編碼、二進位檔、排序、大小上限及 `trajectory` 的 `max_chars`，均待核定。交付物存在、marker 存在與 solver 成功是三件不同的事。
+
+### 必須先解決的 stream／marker 銜接（派工阻塞）
+
+現有 `run_bounded` 先寫 `stdout.txt`，完成後發布 marker。若 runner 在呼叫結束後才複製成 `stream.jsonl`，marker 可能早於 `stream.jsonl` 完整保存，違反本計畫。
+
+**候選方案，尚未核定：** 擴充 `run_bounded`，允許呼叫者指定 stdout 檔名為 `stream.jsonl`，並保留既有呼叫預設 `stdout.txt`。marker 仍由 `run_bounded` 在收集、關閉及結果寫入完成後發布。此方案需核准 `harness2/core/run_outcome.py` 納入修改清單，並補既有呼叫相容性測試。**派工前須由老闆與 JEV 核准此方案或另一方案；未核准前，任務 2、3、4 不得開始。**
+
+若此方案不獲核准，須先核定另一個能保證相同順序的方案；不得先派工後自行假定。
 
 ## 原子任務
 
-依序執行；測試名稱為派工時要建立或對應的名稱，並非已存在或已通過的測試。
+所有測試使用假執行檔及測試資料。下列名稱是**待建立或對應**的測試，不代表已存在或已通過。
+
+命令均以 `macOS/` 為工作目錄，供未來審查者執行；本次只列出文字，不執行。`$PY313` 指向已備妥的 Python 3.13 環境（3.12 或 3.13，並已安裝本套件與 pytest）；未設定或缺少 pytest、建置工具時停止，不安裝補足。
 
 ### 任務 1：假的 opencode 執行檔（T1）
 
-- 做什麼：以 Python 腳本印 JSON 事件並寫入 `deliverable/`；測試可單獨呼叫。
-- 大概改哪裡：`macOS/tests/`。
-- 難度：待 JEV 定級及老闆確認。
-- 審核標準：
+- **做什麼：** 建立或擴充 Python 測試替身，支援成功、非零、逾時、輸出過量、權限提示及記錄 argv／cwd 等情境。
+- **輸入：** 測試控制參數、工作目錄及模擬事件。
+- **輸出：** JSONL stdout、可控退出碼，以及 `deliverable/` 中的測試檔。
+- **大概改哪裡：** `tests/fixtures/`、`tests/conftest.py`、`tests/test_jb_fake_opencode.py`；實際清單待核定。先檢查既有 fake fixture，避免破壞其他測試。
+- **難度：** 待 JEV 提出、老闆核定。
 
-| 編號 | 類別 | 輸入 | 應有輸出 | 怎麼驗 |
-| --- | --- | --- | --- | --- |
-| 1-1 | 正常 | 在測試工作目錄單獨呼叫假執行檔 | 印出 JSON 事件，並寫入 `deliverable/` | 測試 `test_fake_runner_standalone` |
-| 1-2 | 異常 | 假執行檔的非零結束情境 | 程序以非零結束，供後續測試使用 | 測試 `test_fake_runner_nonzero` |
+**審核標準**
+
+| 編號 | 類別 | 輸入 | 應有輸出與斷言 | 怎麼驗 |
+|---|---|---|---|---|
+| 1-1 | 正常 | 成功模式 | stdout 每行為預期 JSON 事件；`deliverable/` 有指定內容；退出碼 0 | `test_fake_runner_standalone` |
+| 1-2 | 異常 | 非零模式 | 退出碼非零，事件及 stderr 符合測試設定 | `test_fake_runner_nonzero` |
+| 1-3 | 異常 | 逾時模式 | 程序持續至測試端停止，供後續逾時測試使用 | `test_fake_runner_timeout_mode` |
+| 1-4 | 攻擊 | 外部寫入模式 | 假程式確實嘗試指定外部路徑，供 T2 驗證沙箱阻擋 | `test_fake_runner_external_write_mode` |
+
+**驗收命令**
+
+```bash
+"$PY313" -m pytest -q tests/test_jb_fake_opencode.py
+```
+
+**停止條件：** 替身需要真實 OpenCode、模型或網路；既有 fixture 介面衝突；測試無法可靠控制程序；或需要修改未核准檔案。
 
 ### 任務 2：run_rollout（T2）
 
-- 做什麼：複製、包裝、執行，寫入 stream 與 deliverable；依 3.1、3.2 和 3.3。
-- 大概改哪裡：`macOS/harness2/benchmarks/jb_opencode_runner.py`、`macOS/tests/`。
-- 難度：待 JEV 定級及老闆確認。
-- 審核標準：
+- **做什麼：** 準備 run 目錄、複製任務與 harness、建立交付物目錄、組命令與環境，經沙箱及 `run_bounded` 執行。
+- **輸入：** `task_folder`、獨占 `run_dir`、model、harness、timeout、drain grace、位元組上限。
+- **輸出：** run 目錄、事件串流、交付物與執行結果。
+- **大概改哪裡：** `harness2/benchmarks/jb_opencode_runner.py`、`tests/test_jb_opencode_runner.py`；若採候選 stream 方案，另需核准 `harness2/core/run_outcome.py`。
+- **難度：** 待 JEV 提出、老闆核定。
 
-| 編號 | 類別 | 輸入 | 應有輸出 | 怎麼驗 |
-| --- | --- | --- | --- | --- |
-| 2-1 | 正常 | 有任務資料及 baseline harness，假執行檔成功 | 目錄內容、JSON stream 與 deliverable 符合 3.1；經沙箱與 `run_bounded` 執行 | 測試 `test_rollout_success` |
-| 2-2 | 異常 | 假執行檔非零結束 | 記錄非零結果，不當作成功結束 | 測試 `test_rollout_nonzero` |
-| 2-3 | 異常 | 假執行檔超過 timeout | 記錄逾時結果 | 測試 `test_rollout_timeout` |
-| 2-4 | 攻擊 | 假執行檔嘗試寫入 run 目錄外 | 依 3.2 的沙箱寫入限制，外部不產生目標檔案 | 測試 `test_rollout_sandbox_blocks_external_write` |
+**審核標準**
+
+| 編號 | 類別 | 輸入 | 應有輸出與斷言 | 怎麼驗 |
+|---|---|---|---|---|
+| 2-1 | 正常 | 有效任務、harness、假程式成功 | 目錄符合格式；stream 與 stdout 位元組一致；交付物正確；確實呼叫沙箱與 `run_bounded` | `test_rollout_success` |
+| 2-2 | 異常 | 假程式非零 | 結果記錄非零及失敗，不視為成功 | `test_rollout_nonzero` |
+| 2-3 | 異常 | 假程式超過 timeout | 結果狀態為 timeout；已收集輸出依規則保存 | `test_rollout_timeout` |
+| 2-4 | 攻擊 | 嘗試寫 run 目錄外 | 實際經 macOS 沙箱執行；外部目標不存在 | `test_rollout_sandbox_blocks_external_write` |
+| 2-5 | 異常 | 沙箱不可用 | 不啟動 solver，不以無沙箱方式重試 | `test_rollout_refuses_without_sandbox` |
+| 2-6 | 正常 | 記錄 argv 與環境 | argv 含指定 model、JSON 格式及提示詞，不含 `--auto`；非允許的秘密未傳入，`TMPDIR` 位於 run 目錄 | `test_rollout_argv_and_scrubbed_env` |
+
+**驗收命令**
+
+```bash
+"$PY313" -m pytest -q tests/test_jb_opencode_runner.py -k rollout
+```
+
+**停止條件：** stream／marker 方案未核定；沙箱不可用或外部寫入成功；無法確保環境清理；輸入或輸出路徑安全政策未定；現有介面衝突；需要真實模型或網路。
 
 ### 任務 3：marker 規則（T3）
 
-- 做什麼：marker 只在輸出完整後發布。
-- 大概改哪裡：`macOS/harness2/benchmarks/jb_opencode_runner.py`、`macOS/tests/`。
-- 難度：待 JEV 定級及老闆確認。
-- 審核標準：
+- **做什麼：** 確保 marker 由 `run_bounded` 發布，且只在 `stream.jsonl` 與其他受收集輸出完整保存後出現。
+- **輸入：** 完整、截斷、寫入失敗、非零及逾時的假執行結果。
+- **輸出：** 與輸出完整性一致的 `result.json` 和 marker。
+- **大概改哪裡：** `harness2/benchmarks/jb_opencode_runner.py`、`tests/test_jb_opencode_runner.py`；候選方案另涉及 `harness2/core/run_outcome.py` 與其測試，均待核准。
+- **難度：** 待 JEV 提出、老闆核定。
 
-| 編號 | 類別 | 輸入 | 應有輸出 | 怎麼驗 |
-| --- | --- | --- | --- | --- |
-| 3-1 | 正常 | 輸出完整的假執行檔 | 依 `run_bounded` 規則發布 marker | 測試 `test_marker_complete_output` |
-| 3-2 | 異常 | 輸出超過 `max_bytes` 而截斷 | 無 marker | 測試 `test_marker_absent_on_truncation` |
-| 3-3 | 異常 | 模擬輸出寫入失敗 | 無 marker | 測試 `test_marker_absent_on_write_failure` |
+**審核標準**
+
+| 編號 | 類別 | 輸入 | 應有輸出與斷言 | 怎麼驗 |
+|---|---|---|---|---|
+| 3-1 | 正常 | 完整輸出 | marker 存在；發布時 `stream.jsonl` 已完整關閉且內容正確 | `test_marker_complete_output` |
+| 3-2 | 異常 | 超過 `max_bytes` | 結果標記不完整；無 marker | `test_marker_absent_on_truncation` |
+| 3-3 | 異常 | 模擬 stream 寫入失敗 | 記錄可取得的失敗原因；無 marker | `test_marker_absent_on_write_failure` |
+| 3-4 | 異常 | solver 非零但輸出完整 | 可有 marker；結果仍為失敗，不得視為成功 | `test_marker_does_not_mean_solver_success` |
+| 3-5 | 異常 | 輸出完整的逾時案例 | marker 依 `run_bounded` 規則決定；狀態仍為 timeout | `test_marker_timeout_complete_output` |
+| 3-6 | 正常 | 既有 `run_bounded` 呼叫不指定新參數 | 原有 `stdout.txt` 行為與測試不變 | `test_run_bounded_default_stdout_compatibility` |
+
+**驗收命令**
+
+```bash
+"$PY313" -m pytest -q tests/test_jb_opencode_runner.py -k marker
+```
+
+```bash
+"$PY313" -m pytest -q tests/test_run_outcome.py
+```
+
+第二個檔名須先與現有測試對應確認；不存在時停止，不以略過當通過。
+
+**停止條件：** marker 可能早於 stream 完成；故障注入無法驗證寫入失敗；舊呼叫行為改變；結果檔或 marker 發布失敗無法如實回報。
 
 ### 任務 4：入口與退出碼（T4）
 
-- 做什麼：實作 3.5 的 `__main__` 入口及退出碼。
-- 大概改哪裡：`macOS/harness2/benchmarks/jb_opencode_runner.py`、`macOS/tests/`。
-- 難度：待 JEV 定級及老闆確認。
-- 審核標準：
+- **做什麼：** 實作模組入口、參數驗證、任務查找與已決定的退出碼。
+- **輸入：** `task_id`、model、`run_dir` 及 rollout 結果。
+- **輸出：** 退出碼及可保存的診斷。
+- **大概改哪裡：** `harness2/benchmarks/jb_opencode_runner.py`、`tests/test_jb_runner_cli.py`。
+- **難度：** 待 JEV 提出、老闆核定。
 
-| 編號 | 類別 | 輸入 | 應有輸出 | 怎麼驗 |
-| --- | --- | --- | --- | --- |
-| 4-1 | 正常 | 有效 task_id、model、run_dir，且 marker 已發布 | 入口退出碼為 0 | 測試 `test_runner_cli_marker_exit_zero` |
-| 4-2 | 異常 | 輸出不完整，marker 未發布 | 入口退出碼非零 | 測試 `test_runner_cli_no_marker_exit_nonzero` |
-| 4-3 | 攻擊 | 含 `..` 路徑片段的 task_id | 既有 adapter 檢查拒絕該 task_id，不執行任務 | 測試 `test_runner_cli_rejects_traversal_task_id` |
+**審核標準**
+
+| 編號 | 類別 | 輸入 | 應有輸出與斷言 | 怎麼驗 |
+|---|---|---|---|---|
+| 4-1 | 正常 | 成功、輸出完整、marker 存在 | 退出碼 0 | `test_runner_cli_marker_exit_zero` |
+| 4-2 | 異常 | stream 不完整或 marker 未發布 | 退出碼 6 | `test_runner_cli_no_marker_exit_nonzero` |
+| 4-3 | 攻擊 | `task_id` 含 `..` 路徑片段 | 退出碼 2；不啟動 solver | `test_runner_cli_rejects_traversal_task_id` |
+| 4-4 | 異常 | 無效參數或不存在的 task | 退出碼 2；不啟動 solver | `test_runner_cli_invalid_input_exit_two` |
+| 4-5 | 異常 | 已核定為啟動前內部錯誤的案例 | 退出碼 3；診斷不冒稱成功 | `test_runner_cli_internal_error_exit_three` |
+| 4-6 | 異常 | 逾時且輸出完整 | 退出碼 4；結果狀態為 timeout | `test_runner_cli_timeout_exit_four` |
+| 4-7 | 異常 | 非零且輸出完整 | 退出碼 5；即使有 marker 也非成功 | `test_runner_cli_nonzero_exit_five` |
+| 4-8 | 異常 | 逾時或非零，同時輸出不完整 | 退出碼 6；保留可記錄的多項原因 | `test_runner_cli_incomplete_takes_priority` |
+| 4-9 | 異常 | 可可靠辨識的權限提示 | 不回傳 0、不自動核准；依實際逾時或非零結果回傳 4／5，若輸出不完整則 6 優先 | `test_runner_cli_permission_prompt_not_success` |
+
+**驗收命令**
+
+```bash
+"$PY313" -m pytest -q tests/test_jb_runner_cli.py
+```
+
+**停止條件：** 無法可靠辨識權限提示；3 與 6 邊界未核定；無法確定 CLI 的 timeout、drain grace、`max_bytes` 預設來源；參數查找會越界或啟動真實 solver。
 
 ### 任務 5：launcher 與 adapter（T5）
 
-- 做什麼：實作 `_JobBenchLauncher.__call__`、`base_harness`、`validate_tree`、`delivered`、`trajectory`、`deliverable_text`、`deliverable_files`；依 3.6。
-- 大概改哪裡：`macOS/harness2/benchmarks/jobbench.py`、`macOS/tests/`。
-- 難度：待 JEV 定級及老闆確認。
-- 審核標準：
+- **做什麼：** 將 launcher 接上 rollout，實作 harness 驗證及交付物讀取介面；保留 `compute_score`。
+- **輸入：** `RunRequest`、`Install`、model、run 目錄。
+- **輸出：** run 目錄清單、harness 路徑、驗證結果、trajectory 與交付物文字。
+- **大概改哪裡：** `harness2/benchmarks/jobbench.py`、`tests/test_jobbench_runner_adapter.py`。
+- **難度：** 待 JEV 提出、老闆核定。
 
-| 編號 | 類別 | 輸入 | 應有輸出 | 怎麼驗 |
-| --- | --- | --- | --- | --- |
-| 5-1 | 正常 | 每個 run_id 使用假執行檔完成 rollout | launcher 回傳 run 目錄清單；adapter 依 3.1 讀出交付物與 trajectory | 測試 `test_jobbench_launcher_fake_end_to_end` |
-| 5-2 | 異常 | harness 缺少 `systemprompt.md` | `validate_tree()` 不認定為有效 harness | 測試 `test_jobbench_validate_tree_missing_systemprompt` |
-| 5-3 | 攻擊 | 含 `..` 路徑片段的 task_id | 既有 adapter 檢查拒絕該 task_id | 測試 `test_jobbench_rejects_traversal_task_id` |
+**審核標準**
+
+| 編號 | 類別 | 輸入 | 應有輸出與斷言 | 怎麼驗 |
+|---|---|---|---|---|
+| 5-1 | 正常 | 多個 run ID、假程式完成 | 每個 ID 一次 rollout；順序對應；使用指定 model 與 install；讀回 trajectory 及交付物 | `test_jobbench_launcher_fake_end_to_end` |
+| 5-2 | 異常 | tree 缺 `systemprompt.md` | `validate_tree` 丟 `ValueError` | `test_jobbench_validate_tree_missing_systemprompt` |
+| 5-3 | 攻擊 | `task_id` 含 `..` 路徑片段 | 拒絕且不啟動 rollout | `test_jobbench_rejects_traversal_task_id` |
+| 5-4 | 正常 | 有效 tree | `validate_tree` 回傳 `None`；`base_harness` 指向含 `systemprompt.md` 的目錄 | `test_jobbench_base_harness_and_valid_tree` |
+| 5-5 | 異常 | 無交付物或 stream | 依核定的讀取契約回傳或報錯；不得捏造內容 | `test_jobbench_missing_artifacts` |
+| 5-6 | 攻擊 | 不安全 run ID 或交付物連結 | 不讀寫核定根目錄外的檔案 | `test_jobbench_rejects_unsafe_paths` |
+| 5-7 | 正常 | `success`、`timeout`、其他狀態 | `compute_score` 行為維持分別為 1.0、0.5、0.0 | `test_jobbench_compute_score_unchanged` |
+
+**驗收命令**
+
+```bash
+"$PY313" -m pytest -q tests/test_jobbench_runner_adapter.py
+```
+
+**停止條件：** run 根目錄、重複 ID、部分失敗或交付物讀取契約未核定；install 無法正確送入 rollout；需改 `compute_score`；路徑可越界；既有 adapter／substrate 介面衝突。
 
 ### 任務 6：package-data（T6）
 
-- 做什麼：在 `pyproject.toml` 加入 package-data，本機建 wheel 並確認 third_party 內容；依 3.7。
-- 大概改哪裡：`macOS/pyproject.toml`、`macOS/tests/`。
-- 難度：待 JEV 定級及老闆確認。
-- 審核標準：
+- **做什麼：** 設定 package-data，使 `harness2/third_party/**` 包含所需授權、來源及 baseline 檔案；離線建 wheel 檢查。
+- **輸入：** 本機已有的 setuptools、wheel、來源樹。
+- **輸出：** wheel 及其內容檢查結果。
+- **大概改哪裡：** `pyproject.toml`、`tests/test_jb_package_data.py`；測試產物放核定的暫存位置。
+- **難度：** 待 JEV 提出、老闆核定。
 
-| 編號 | 類別 | 輸入 | 應有輸出 | 怎麼驗 |
-| --- | --- | --- | --- | --- |
-| 6-1 | 正常 | 本機已有 setuptools 與 wheel，以不連網方式建 wheel | wheel 清單含 `LICENSE`、`PROVENANCE.md`、`systemprompt.md` | 測試 `test_wheel_contains_jb_runner_package_data` |
-| 6-2 | 異常 | 對照缺少上述任一檔案的 wheel 清單 | 檢查失敗並指出缺少的檔案 | 測試 `test_wheel_check_rejects_missing_package_data` |
+**審核標準**
+
+| 編號 | 類別 | 輸入 | 應有輸出與斷言 | 怎麼驗 |
+|---|---|---|---|---|
+| 6-1 | 正常 | 離線建出的 wheel | 清單包含正確位置的 `LICENSE`、`PROVENANCE.md`、`systemprompt.md` 及核定的 third-party 資料 | `test_wheel_contains_jb_runner_package_data` |
+| 6-2 | 異常 | 缺任一必要檔案的模擬清單 | 檢查失敗並指出缺少的路徑 | `test_wheel_check_rejects_missing_package_data` |
+| 6-3 | 正常 | wheel 安裝後的隔離測試環境 | `base_harness()` 可定位已打包的 baseline，不依賴原始碼工作樹 | `test_installed_wheel_base_harness` |
+
+**驗收命令草案**
+
+```bash
+"$PY313" -m pytest -q tests/test_jb_package_data.py
+```
+
+wheel 建置、清單檢查與隔離安裝的確切離線命令、暫存位置及完整預期清單待確認；不得下載或安裝缺少的依賴，也不得把只檢查三個檔名當成完整 third-party 清單驗收。
+
+**停止條件：** 建置工具不足；建置要求連網；授權或來源檔缺漏；wheel 內路徑與執行時資源定位不一致；需要新增未經授權與資安評估的第三方內容。
 
 ## 共同驗收
 
-### 5. 驗收
-- 整個 macOS 套件以 Python 3.13 通過。
-- 測試不呼叫真實 opencode、不呼叫任何模型、不連網。
-- 不 commit；完成後回報測試結果與 wheel 檢查指令與輸出。
-- 每項任務執行對應審核表；全套測試、wheel 建置及清單檢查的確切離線命令待確認，不得以安裝依賴補足。
-- 案例數不得減少、突變測試及卡片格式檢查的適用方式與命令待確認；未確認前不得宣稱共同驗收通過。
+每個任務完成後，審查端執行該任務命令及適用的共同檢查。執行前須確認測試不會呼叫真實 OpenCode、模型或網路。
 
-## 6. 風險與未涵蓋
-- `--auto` 的權限風險（見 3.3）。
-- solver 可能經網路取得 RUBRICS（見 3.4）。
-- `compute_score` 沿用既有實作（已決定，選項 A），本計畫不改其行為；它依 run 狀態給分，不等同於 rubric 判分。
-- 真實執行需要老闆同意，本計畫不含。
+- Python 3.13 環境下，全套測試通過（目前 repo 沒有 `live` 標記，不得以排除標記的方式省略測試）：
+
+```bash
+"$PY313" -m pytest -q -p no:cacheprovider
+```
+
+- 假執行檔與測試資料均為本機內容；不下載資料、不安裝依賴。
+- 建置、wheel 清單、案例數不得減少、突變測試及卡片格式檢查的**適用方式與確切離線命令待確認**。未確認或未通過前，不得宣稱共同驗收通過。
+- 記錄各命令、退出碼、測試數、失敗及完整 wheel 清單檢查輸出；不得以「未執行」或 skipped 當作通過。
+- 不修改上游唯讀副本。移植檔保留 Apache-2.0 版權宣告。
 
 ## 審查
 
-- 作者：待指派及確認。
-- 計畫審查：待指派高一級、不同人的審查者；檢查邊界是否完整、是否須拆單或縮小範圍。
-- 子計畫最終獨立審查：人選及等級待確認；不得由作者自審。審查前未完成的定級、欄位與衝突不得視為已通過。
+- **作者：** 待填；由 JEV 依定級提出，老闆確認。
+- **計畫審查：** 人選待填；與作者不同、等級高一級，最高級時同級。審查邊界完整性、是否拆單或縮小範圍。
+- **最終獨立審查：** 人選及等級待填；由 JEV 依定級提出，老闆確認，不得由作者自審。
+- 機器驗收依審核標準進行；有問題且無法修完時，再依規則找根因。
 
-## 重做規則
+### 重做與停止
 
-依最新失敗流程：第一次失敗由同一作者修正；第二次依定級與規則處理升級、換人或評估拆單；第三次停下，依規則交老闆決定。退件與失敗分開計數，拆單不得自行決定。
+第一次驗收失敗由同一作者修正。第二次依總表的定級、升級與拆單規則處理；拆單只能提議，不得自行決定。第三次失敗停止，依總表交老闆裁定。退件與驗收失敗分開計數；特准、拆單及累計上限依總表辦理。
 
-## 完成定義
+## 風險與未涵蓋
 
-T1～T6 審核表及共同驗收通過，附測試證據與 wheel 檢查命令及輸出，並完成獨立審查；本次原計畫要求不 commit。專案對合併 develop 的完成條件仍適用，但本次不授權提交或合併，不得將未合併的成果宣稱為專案完工。
+| 風險 | 影響及處理 |
+|---|---|
+| 權限提示 | 不用 `--auto` 可能卡住；可靠辨識尚未核定，不能把不明情況判為成功。 |
+| 網路與 RUBRICS | 本案不實作網路封鎖；solver 可能取得公開 RUBRICS。真實基準須另在隔離且封網環境執行。 |
+| marker 誤讀 | marker 只證明輸出完整，不證明 solver 成功、交付物正確或評分通過。 |
+| stream 發布時序 | 現有 `stdout.txt` 與目標 `stream.jsonl` 不一致；須先核定安全銜接方案。 |
+| 輸出與程序限制 | stdout、stderr 共用 `max_bytes`；截斷或 drain 失敗可導致 6。現有收集器不能保證終止脫離程序群組的後代程序。 |
+| 路徑與連結 | task、run ID、複製來源及交付物可能越界；規則未核定前不得實作假設。 |
+| 判分 | 沿用 `compute_score` 的狀態給分，不等同 rubric 判分；兩者關係留待判分任務。 |
+| 打包 | 原始碼目錄存在不等於 wheel 已包含或安裝後可定位；須以離線 wheel 證據驗證。 |
+| 真實相容性 | 假程式測試不能證明真實 OpenCode 版本、權限提示格式或模型行為。 |
+| 完整移植 | 本案不涵蓋完整 benchmark、評審及其他 runner；不得宣稱 JobBench 全功能完成。 |
 
-## 交件
+## 完成定義與交件
 
-用卡片格式回報改動、測試結果、wheel 檢查指令與完整輸出，以及阻塞或未確認事項；不 commit。
+T1～T6 的審核標準、共同驗收及獨立審查均通過，並附測試證據、wheel 檢查命令與輸出，才可稱本次子計畫驗收完成。
 
-## 待確認及派工阻塞
+專案完工另須合併 develop；**本次不授權提交或合併**，未合併前不得宣稱專案完工。不得推送，不碰 main。
 
-- 文件等級未定；第一行尚非四個已核定等級之一，格式門檻未通過，不得派工。
-- 老闆原話、正式任務 ID、各任務難度、作者、審查者、時限、派工分支、基底提交及允許修改檔案清單均未定。
-- 派工人選規則已定（見七欄接案單），實際人選待 JEV 提出、老闆確認。
-- 3.3 已決定不使用 `--auto`（見 3.3）。
-- `run_bounded` 目前寫入 `stdout.txt`／`stderr.txt`，而 3.1 要求 `stream.jsonl`；如何銜接及確保 marker 發布時 stream 已完整，原計畫未交代。
-- 退出碼已採細分方案（見 3.5）。
-- `compute_score` 已決定保留既有實作（選項 A）。其給分規則與 rubric 判分的關係仍須在判分任務中確認。
-- 共同驗收的離線建置、案例數、突變測試及卡片格式命令，以及測試名稱與既有測試的對應，待確認。
+交件以卡片格式回報：修改檔案、各項測試及命令、退出碼、wheel 檢查完整輸出、未涵蓋風險與阻塞事項。
