@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
+from .. import config
 from ..substrate.base import Install, Launcher, RunRequest
 
 
@@ -48,9 +49,7 @@ class JobBenchAdapter:
     # core.spec.BenchSpec. The macOS spec is decided in BENCH-B (§3.1.1).
 
     def __init__(self, dataset_root: Path | None = None) -> None:
-        self._dataset_root = dataset_root or (
-            Path(__file__).resolve().parents[2] / "dataset" / "main"
-        )
+        self._dataset_root = dataset_root or (config.jb_repo() / "dataset" / "main")
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         """Load a task by ID."""

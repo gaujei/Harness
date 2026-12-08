@@ -45,3 +45,6 @@ docs/task-1.4-*
 
 # demo / local runs
 runs/
+
+# upstream checkouts and datasets (setup downloads; not version controlled)
+dependencies/
