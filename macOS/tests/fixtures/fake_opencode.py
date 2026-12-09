@@ -23,6 +23,13 @@ Behavior is controlled by the FAKE_OC_MODE environment variable:
     usage_rc1 – print a help screen to stdout, exit 1 (rejected flag).
     sleep     – sleep(60), exit 0 (used for timeout tests).
     record    – write argv.json, then behave like ok_file.
+
+JobBench runner modes (deliverables go to deliverable/):
+    jb_ok       – write argv.json and deliverable/answer.md, print JSON events, exit 0.
+    jb_nonzero  – print an event and a stderr line, exit 7.
+    jb_sleep    – print an event, then sleep until the caller kills it.
+    jb_flood    – print FAKE_OC_BYTES bytes (default 1 MiB) of events, exit 0.
+    jb_escape   – try to write the file named by FAKE_OC_TARGET, report the outcome, exit 0.
 """
 
 import json
@@ -57,11 +64,56 @@ def _print_error_event() -> None:
     )
 
 
+def _emit(text: str) -> None:
+    print(json.dumps({"type": "text", "part": {"type": "text", "text": text}}), flush=True)
+
+
+def _jb(mode: str, cwd: str) -> None:
+    if mode == "jb_ok":
+        record = {
+            "argv": sys.argv,
+            "cwd": cwd,
+            "env_keys": sorted(os.environ),
+            "TMPDIR": os.environ.get("TMPDIR", ""),
+        }
+        with open(os.path.join(cwd, "argv.json"), "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        os.makedirs(os.path.join(cwd, "deliverable"), exist_ok=True)
+        with open(os.path.join(cwd, "deliverable", "answer.md"), "w", encoding="utf-8") as f:
+            f.write(os.environ.get("FAKE_OC_ANSWER", "done"))
+        _emit("start")
+        _emit("done")
+    elif mode == "jb_nonzero":
+        _emit("start")
+        print("jb failure", file=sys.stderr)
+        sys.exit(7)
+    elif mode == "jb_sleep":
+        _emit("start")
+        time.sleep(60)
+    elif mode == "jb_flood":
+        remaining = int(os.environ.get("FAKE_OC_BYTES", str(1024 * 1024)))
+        while remaining > 0:
+            _emit("x" * 1000)
+            remaining -= 1000
+    elif mode == "jb_escape":
+        try:
+            with open(os.environ["FAKE_OC_TARGET"], "w", encoding="utf-8") as f:
+                f.write("escaped")
+            _emit("write succeeded")
+        except OSError as exc:
+            _emit(f"write blocked: {exc.__class__.__name__}")
+    else:
+        print(f"fake_opencode: unknown mode '{mode}'", file=sys.stderr)
+        sys.exit(1)
+
+
 def main() -> None:
     mode = os.environ.get("FAKE_OC_MODE", "")
     cwd = os.getcwd()
 
-    if mode == "ok_file":
+    if mode.startswith("jb_"):
+        _jb(mode, cwd)
+    elif mode == "ok_file":
         _write_answer(cwd)
         _print_text_event()
     elif mode == "error_event":
