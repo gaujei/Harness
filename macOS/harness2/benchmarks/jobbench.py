@@ -38,7 +38,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
+from .. import config
 from ..substrate.base import Install, Launcher, RunRequest
+from .tasks import discover_jb
+
 
 
 class JobBenchAdapter:
@@ -48,30 +51,33 @@ class JobBenchAdapter:
     # core.spec.BenchSpec. The macOS spec is decided in BENCH-B (§3.1.1).
 
     def __init__(self, dataset_root: Path | None = None) -> None:
-        self._dataset_root = dataset_root or (
-            Path(__file__).resolve().parents[2] / "dataset" / "main"
-        )
+        self._dataset_root = dataset_root or (config.jb_repo() / "dataset" / "main")
 
-    def get_task(self, task_id: str) -> dict[str, Any] | None:
-        """Load a task by ID."""
-        task_file = self._dataset_root / f"{task_id}.json"
-        if task_file.is_file():
-            with task_file.open("r", encoding="utf-8") as fh:
-                return json.load(fh)
-        return None
+    def tasks(self, split: str = "all") -> list[str]:
+        """Task ids as "<profession>/<taskN>" (upstream format), from the dataset on disk."""
+        return list(discover_jb(self._dataset_root))
 
-    def list_tasks(self, subset: str | None = None) -> dict[str, str]:
-        """List all tasks, optionally filtered by subset."""
-        tasks: dict[str, str] = {}
-        if subset:
-            subset_dir = self._dataset_root / subset
-            if subset_dir.is_dir():
-                for p in sorted(subset_dir.glob("*.json")):
-                    tasks[p.stem] = "jb"
-        else:
-            for p in sorted(self._dataset_root.glob("*.json")):
-                tasks[p.stem] = "jb"
-        return tasks
+    def domain_of(self, task_id: str) -> str:
+        """The profession directory is the domain."""
+        return task_id.split("/", 1)[0]
+
+    def task_prompt(self, task_id: str) -> str:
+        """The upstream prompt is the task folder's TASK_INSTRUCTIONS.txt."""
+        path = self._task_folder(task_id) / "TASK_INSTRUCTIONS.txt"
+        return path.read_text(encoding="utf-8")
+
+    def task_files(self, task_id: str) -> Path:
+        """The task's input directory (copied into each rollout workspace)."""
+        return self._task_folder(task_id)
+
+    def _task_folder(self, task_id: str) -> Path:
+        prof, _, task = task_id.partition("/")
+        if not prof or not task or "/" in task or ".." in (prof, task):
+            raise ValueError(f"not a JobBench task id: {task_id!r}")
+        folder = self._dataset_root / prof / task / "task_folder"
+        if not folder.is_dir():
+            raise FileNotFoundError(f"no task_folder for {task_id!r} under {self._dataset_root}")
+        return folder
 
     def create_launcher(self, install: Install) -> Launcher:
         """Create a launcher for JobBench."""
@@ -91,54 +97,19 @@ class JobBenchAdapter:
 
 
 class _JobBenchLauncher:
+    _MODULE = "harness2.benchmarks.jb_opencode_runner"
+
     """Internal launcher for JobBench rollouts."""
 
     def __init__(self, install: Install, dataset_root: Path) -> None:
         self._install = install
         self._dataset_root = dataset_root
 
-    def launch(self, request: RunRequest) -> Mapping[str, Any]:
-        """Execute a JobBench rollout."""
-        task_file = self._dataset_root / f"{request.task_id}.json"
-        if not task_file.is_file():
-            return {"status": "error", "error": f"Task not found: {request.task_id}"}
+    def __call__(self, request: RunRequest, install: Install) -> list[Path]:
+        """Launcher entry point. Not implemented yet: the runner module has no entry point and
+        `run_task.py` is not in this repository. Fail loudly instead of reporting success."""
+        raise RuntimeError(
+            f"{self.__class__.__name__}: solver runner is not implemented "
+            f"({self._MODULE} has no entry point; task {request.task_ref!r} not run)"
+        )
 
-        with task_file.open("r", encoding="utf-8") as fh:
-            task_data = json.load(fh)
-
-        # Stage workspace
-        ws_dir = request.install.staging_dir / request.task_id
-        ws_dir.mkdir(parents=True, exist_ok=True)
-
-        # Copy task data
-        shutil.copy2(task_file, ws_dir / "task.json")
-
-        # Run the solver
-        start_time = datetime.now()
-        try:
-            result = subprocess.run(
-                [sys.executable, "-m", "harness2.benchmarks.jb_opencode_runner",
-                 request.task_id, request.model],
-                cwd=ws_dir,
-                capture_output=True,
-                text=True,
-                timeout=request.timeout_seconds,
-            )
-            duration = (datetime.now() - start_time).total_seconds()
-
-            return {
-                "status": "success" if result.returncode == 0 else "failure",
-                "returncode": result.returncode,
-                "stdout": result.stdout,
-                "stderr": result.stderr,
-                "duration_seconds": duration,
-                "timestamp": datetime.now().isoformat(),
-            }
-
-        except subprocess.TimeoutExpired:
-            duration = (datetime.now() - start_time).total_seconds()
-            return {
-                "status": "timeout",
-                "duration_seconds": duration,
-                "timestamp": datetime.now().isoformat(),
-            }

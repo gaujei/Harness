@@ -16,7 +16,8 @@
 
 macOS adaptation notes:
     - `demo` is fully implemented (deterministic, no model needed).
-    - `status`, `switch`, `unload`, `check-env` drive the local LM Studio / Ollama setup.
+    - `status` and `check-env` inspect the local LM Studio / Ollama setup.
+    - `switch` and `unload` refuse (exit 2): manual model load/unload is disabled by policy.
     - `run`, `judge`, `report`, `setup`, `check`, `bridge` forward to their stub modules, which
       keep the upstream argparse interface but need the benchmark modules before they can work.
 """
@@ -38,8 +39,15 @@ _FORWARDED = {
     "check": "check",
     "demo": "demo",
     "bridge": "bridge",
+    "pack": "pack",
 }
 _LOCAL = ("status", "switch", "unload", "check-env")
+# Manual model load/unload is disabled by the 2026-12-07 local-model rule: models load on demand
+# when a request names them. These commands refuse instead of touching LM Studio.
+_REFUSED = {
+    "switch": "switch is disabled: models load on demand by request id; do not load or unload manually",
+    "unload": "unload is disabled: models load on demand by request id; do not load or unload manually",
+}
 
 
 def _cmd_status() -> int:
@@ -64,34 +72,12 @@ def _cmd_status() -> int:
 
     from ..platform.model_manager import LLM_PATH
 
-    print("== `llm` helper (used only by switch and unload) ==")
+    print("== `llm` helper (not used: switch and unload are disabled) ==")
     if LLM_PATH.exists():
         print(f"  found: {LLM_PATH}")
     else:
-        print(f"  not found at {LLM_PATH}; switch and unload are unavailable")
+        print(f"  not found at {LLM_PATH}")
     return 0
-
-
-def _cmd_switch(alias: str) -> int:
-    from ..platform.model_manager import list_available_models, switch_model
-
-    if alias not in list_available_models():
-        print(
-            f"unknown model alias {alias!r}; choose from {list_available_models()}",
-            file=sys.stderr,
-        )
-        return 2
-    ok, message = switch_model(alias)
-    print(message)
-    return 0 if ok else 1
-
-
-def _cmd_unload() -> int:
-    from ..platform.model_manager import unload_all
-
-    ok = unload_all()
-    print("all models unloaded" if ok else "failed to unload models")
-    return 0 if ok else 1
 
 
 def _cmd_check_env() -> int:
@@ -124,16 +110,11 @@ def main(argv: list[str] | None = None) -> int:
         module = importlib.import_module(f".{_FORWARDED[command]}", __name__)
         return int(module.main(rest) or 0)
 
-    sub = argparse.ArgumentParser(prog=f"harness2 {command}")
-    if command == "switch":
-        sub.add_argument("alias", help="model alias (e.g. moe, 35b, 27b, o64, ollama)")
-    args = sub.parse_args(rest)
+    if command in _REFUSED:
+        print(_REFUSED[command], file=sys.stderr)
+        return 2
     if command == "status":
         return _cmd_status()
-    if command == "switch":
-        return _cmd_switch(args.alias)
-    if command == "unload":
-        return _cmd_unload()
     return _cmd_check_env()
 
 

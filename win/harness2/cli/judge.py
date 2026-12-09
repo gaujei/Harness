@@ -14,20 +14,98 @@
 
 """Judge the SELECTED run of each finished task in one namespace, and cache the rows.
 
-Windows adaptation notes:
-    - Stub module: full judging requires benchmark modules and substrate adapters.
-    - CLI argument parsing is preserved; actual judging raises NotImplementedError.
+Windows adaptation notes (demo path ported from macOS CLI-B):
+    - Supported: `--bench demo`. Reads `runs/<ns>/<task>/summary.json` written by
+      `run_sweep`, judges each selected run with `DemoAdapter.score`, and caches the rows in
+      `runs/<ns>/judged.json` (merged per mode, so a later `--mode` run keeps the others).
+    - `--bases` judges the reference executions instead and writes `base_judged.json`.
+    - `--bench jb|wb|lab` are upstream-only and exit with status 2.
+    - Exit status 1 when any judged row carries an error.
+    - Exit status 3 when no sweep namespace exists under the output root.
 
-    python3 -m harness2.cli.judge --bench jb --substrate oc --k 2 --modes parallel
+    python3 -m harness2.cli.judge --bench demo --k 2 --modes parallel,sequential
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
+from ..core import judge as judge_core
+from ..core.schedule import ns
+from ..demo import DemoAdapter
 from . import _common as C
+
+SUPPORTED_BENCH = "demo"
+JUDGED = "judged.json"
+BASE_JUDGED = "base_judged.json"
+
+
+def namespace_dir(root: Path, k: int, seed: int | None) -> Path:
+    """`run_sweep` keeps every summary under the agg namespace of its (k, seed)."""
+    return Path(root) / "runs" / ns(SUPPORTED_BENCH, "oc", "agg", k, seed=seed)
+
+
+def _row(s: judge_core.Scored) -> dict:
+    return s.__dict__ | {"frac": s.frac, "graded": s.graded}
+
+
+def _write_merged(path: Path, rows: list[dict], modes: tuple[str, ...]) -> None:
+    """Keep rows of modes not being judged now; replace the rest."""
+    kept: list[dict] = []
+    if path.is_file():
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        kept = [r for r in previous if r.get("mode") not in modes]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(kept + rows, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+def _load_summaries(adapter: DemoAdapter, ns_dir: Path) -> tuple[list[tuple[str, dict]], list[str]]:
+    found, missing = [], []
+    for task_id in adapter.tasks():
+        path = ns_dir / task_id / "summary.json"
+        if not path.is_file():
+            missing.append(task_id)
+            continue
+        found.append((task_id, json.loads(path.read_text(encoding="utf-8"))))
+    return found, missing
+
+
+def judge_selected(
+    adapter: DemoAdapter, ns_dir: Path, modes: tuple[str, ...]
+) -> tuple[list[judge_core.Scored], list[str]]:
+    selections = []
+    found, missing = _load_summaries(adapter, ns_dir)
+    for _task_id, summary in found:
+        for mode, sel in (summary.get("selections") or {}).items():
+            if mode in modes and isinstance(sel, dict):
+                selections.append(sel)
+    rows = judge_core.judge_selections(adapter, selections)
+    return rows, missing
+
+
+def judge_bases(
+    adapter: DemoAdapter, ns_dir: Path
+) -> tuple[list[judge_core.Scored], list[str]]:
+    rows: list[judge_core.Scored] = []
+    found, missing = _load_summaries(adapter, ns_dir)
+    for task_id, summary in found:
+        for base in summary.get("base") or []:
+            rows.append(
+                judge_core.judge_one(
+                    adapter,
+                    task_id,
+                    "base",
+                    int(summary.get("k") or 0),
+                    base["label"],
+                    base.get("run_id", ""),
+                    Path(base["run_dir"]),
+                    chosen_is_base=True,
+                )
+            )
+    return rows, missing
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,12 +120,46 @@ def main(argv: list[str] | None = None) -> int:
         help="score this namespace's reference executions into base_judged.json "
         "instead of the selected runs",
     )
-    args = p.parse_args(argv)
-    print(
-        "Stub: judging not yet portable on Windows; full integration requires benchmark "
-        "modules (jobbench, workbuddy, lab) and substrate adapters."
+    p.add_argument(
+        "--output", type=Path, default=Path("runs/sweep"), help="the sweep root run_sweep wrote"
     )
-    return 1
+    args = p.parse_args(argv)
+
+    if args.bench != SUPPORTED_BENCH:
+        print(
+            f"--bench {args.bench} is upstream-only on Windows (needs the upstream dataset/ tree); "
+            f"use --bench {SUPPORTED_BENCH}.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.k < 1:
+        print("--k must be positive", file=sys.stderr)
+        return 2
+
+    root = args.output.expanduser().resolve()
+    ns_dir = namespace_dir(root, args.k, args.seed)
+    if not ns_dir.is_dir():
+        print(f"no sweep found at {ns_dir}; run harness2.cli.run_sweep first", file=sys.stderr)
+        return 3
+
+    adapter = DemoAdapter(root)
+    modes = C.parse_modes(args.modes)
+    if args.bases:
+        rows, missing = judge_bases(adapter, ns_dir)
+        out = ns_dir / BASE_JUDGED
+        _write_merged(out, [_row(r) for r in rows], ("base",))
+    else:
+        rows, missing = judge_selected(adapter, ns_dir, modes)
+        out = ns_dir / JUDGED
+        _write_merged(out, [_row(r) for r in rows], modes)
+
+    errors = [r for r in rows if r.error]
+    graded = sum(1 for r in rows if r.graded)
+    print(
+        f"Judged {len(rows)} rows ({graded} graded, {len(errors)} errors); "
+        f"{len(missing)} task(s) without a summary. {out}"
+    )
+    return int(bool(errors))
 
 
 if __name__ == "__main__":

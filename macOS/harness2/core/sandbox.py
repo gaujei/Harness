@@ -30,6 +30,7 @@ access is denied for them. Rollouts that must execute code are not proposer sess
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -123,3 +124,12 @@ def os_env(env: dict[str, str], work: Path | str) -> dict[str, str]:
     out = dict(env)
     out["TMPDIR"] = str(tmp)
     return out
+
+
+def wrap_solver(argv: list[str], work: Path | str) -> tuple[list[str], dict[str, str]]:
+    """Wrap a solver launch (OpenCode or codex, via a benchmark runner) in the OS write boundary.
+
+    Returns the sandboxed argv and an environment whose TMPDIR is inside `work`. Raises
+    SandboxUnavailable when sandbox-exec is missing, so the solver never runs unconfined.
+    """
+    return os_wrap_argv(argv, work), os_env(dict(os.environ), work)

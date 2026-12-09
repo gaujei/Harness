@@ -55,7 +55,7 @@ _OPENCODE_DIR_DEFAULT = Path(
         "HARNESS2_OPENCODE_DIR", str(Path.home() / "workspaces" / "opencode")
     )
 )
-_SOLVER_MODEL_OC_DEFAULT = os.environ.get("HARNESS2_SOLVER_MODEL_OC", "")
+_SOLVER_MODEL_OC_DEFAULT = os.environ.get("HARNESS2_SOLVER_MODEL", "")  # same as config.SOLVER_MODEL_OC
 _DEPENDENCY_PINS_DEFAULT = {"opencode": "v1.14.18"}
 
 
