@@ -343,3 +343,33 @@ def test_invalid_limits_rejected_without_touching_marker(tmp_path, field, value)
     with pytest.raises(ValueError):
         run(tmp_path, "pass", **{field: value})
     assert (tmp_path / "marker.json").read_text() == "old"
+
+
+def test_run_bounded_custom_stdout_name(tmp_path):
+    result = run_outcome.run_bounded(
+        [sys.executable, "-c", "print('hi')"],
+        cwd=tmp_path, env=dict(os.environ), timeout=10, drain_grace=1, max_bytes=100,
+        stdout_name="stream.jsonl",
+    )
+    assert result["output_complete"]
+    assert (tmp_path / "stream.jsonl").read_text() == "hi\n"
+    assert not (tmp_path / "stdout.txt").exists()
+
+
+@pytest.mark.parametrize("name", ["", "..", "a/b", "result.json", "marker.json", "stderr.txt"])
+def test_run_bounded_rejects_bad_stdout_name(tmp_path, name):
+    with pytest.raises(ValueError):
+        run_outcome.run_bounded(
+            ["true"], cwd=tmp_path, env={}, timeout=1, drain_grace=1, max_bytes=1,
+            stdout_name=name,
+        )
+
+
+def test_run_bounded_discards_marker_forged_by_child(tmp_path):
+    code = "open('marker.json','w').write('forged'); print('x' * 100)"
+    result = run_outcome.run_bounded(
+        [sys.executable, "-c", code],
+        cwd=tmp_path, env=dict(os.environ), timeout=10, drain_grace=1, max_bytes=10,
+    )
+    assert not result["output_complete"]
+    assert not (tmp_path / "marker.json").exists()

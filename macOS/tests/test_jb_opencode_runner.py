@@ -1,0 +1,141 @@
+# Copyright 2026 Harness² macOS Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""run_rollout with a fake opencode under the real macOS sandbox (runner plan, T2/T3)."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from harness2 import config
+from harness2.benchmarks import jb_opencode_runner as runner
+from harness2.core import sandbox
+
+BASELINE = (
+    Path(runner.__file__).parent.parent / "third_party" / "jb_runner" / "harness_baseline_oc"
+)
+
+
+@pytest.fixture
+def task_folder(tmp_path):
+    folder = tmp_path / "task_folder"
+    folder.mkdir()
+    (folder / "TASK_INSTRUCTIONS.txt").write_text("Write the report.", encoding="utf-8")
+    (folder / "data.csv").write_text("a,b\n", encoding="utf-8")
+    return folder
+
+
+@pytest.fixture
+def rollout(monkeypatch, make_fake_opencode, task_folder, tmp_path):
+    def _run(mode, settings=None, **kw):
+        monkeypatch.setattr(config, "OPENCODE_BIN", make_fake_opencode(mode, **(settings or {})))
+        args = {
+            "model": "lmstudio/test-model",
+            "base_harness": BASELINE,
+            "timeout": 30,
+            "drain_grace": 2,
+            "max_bytes": 1_000_000,
+            **kw,
+        }
+        return runner.run_rollout(task_folder, tmp_path / "run", **args)
+
+    return _run
+
+
+def test_rollout_success(rollout, tmp_path):
+    result = rollout("jb_ok", {"FAKE_OC_ANSWER": "the report"})
+    run = tmp_path / "run"
+    assert result["status"] == "success"
+    assert result == json.loads((run / "result.json").read_text(encoding="utf-8"))
+    assert (run / "deliverable" / "answer.md").read_text(encoding="utf-8") == "the report"
+    assert (run / "task" / "data.csv").is_file()
+    assert (run / "harness" / "systemprompt.md").is_file()
+    system = (BASELINE / "systemprompt.md").read_text(encoding="utf-8").strip()
+    assert system in (run / "AGENTS.md").read_text(encoding="utf-8")
+    events = (run / "stream.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(e)["part"]["text"] for e in events] == ["start", "done"]
+    assert not (run / "stdout.txt").exists()
+    assert (run / "marker.json").is_file()
+
+
+def test_rollout_argv_and_scrubbed_env(rollout, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    rollout("jb_ok")
+    run = (tmp_path / "run").resolve()
+    record = json.loads((run / "argv.json").read_text(encoding="utf-8"))
+    argv = record["argv"][1:]
+    assert argv[:6] == ["run", "--standalone", "--model", "lmstudio/test-model", "--format", "json"]
+    assert argv[6].startswith("Write the report.")
+    assert "--auto" not in argv
+    assert "OPENAI_API_KEY" not in record["env_keys"]
+    assert "OPENCODE_CONFIG_CONTENT" in record["env_keys"]
+    assert record["TMPDIR"] == str(run / ".tmp")
+    assert record["cwd"] == str(run)
+
+
+def test_opencode_config_denies_shell_and_names_local_model(tmp_path):
+    value = json.loads(runner._opencode_config(tmp_path, "lmstudio/org/model"))
+    assert value["permission"]["bash"] == "deny"
+    assert list(value["provider"]["lmstudio"]["models"]) == ["org/model"]
+
+
+def test_rollout_nonzero(rollout):
+    result = rollout("jb_nonzero")
+    assert (result["status"], result["returncode"]) == ("failed", 7)
+
+
+def test_rollout_timeout(rollout, tmp_path):
+    result = rollout("jb_sleep", timeout=3)
+    assert result["status"] == "timeout"
+    assert "start" in (tmp_path / "run" / "stream.jsonl").read_text(encoding="utf-8")
+
+
+def test_marker_absent_on_truncation(rollout, tmp_path):
+    result = rollout("jb_flood", {"FAKE_OC_BYTES": "20000"}, max_bytes=1000)
+    assert result["output_complete"] is False
+    assert not (tmp_path / "run" / "marker.json").exists()
+
+
+def test_rollout_sandbox_blocks_external_write(rollout, tmp_path):
+    target = tmp_path / "outside.txt"
+    result = rollout("jb_escape", {"FAKE_OC_TARGET": str(target)})
+    assert result["status"] == "success"
+    assert not target.exists()
+    assert "write blocked" in (tmp_path / "run" / "stream.jsonl").read_text(encoding="utf-8")
+
+
+def test_rollout_refuses_without_sandbox(rollout, tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "SANDBOX_EXEC", str(tmp_path / "missing"))
+    with pytest.raises(sandbox.SandboxUnavailable):
+        rollout("jb_ok")
+    assert not (tmp_path / "run" / "stream.jsonl").exists()
+    assert not (tmp_path / "run" / "argv.json").exists()
+
+
+def test_rollout_never_overwrites_a_run(rollout, tmp_path):
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "result.json").write_text("old", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        rollout("jb_ok")
+    assert (tmp_path / "run" / "result.json").read_text(encoding="utf-8") == "old"
+
+
+def test_rollout_rejects_symlink_in_task(rollout, task_folder, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    (task_folder / "link.txt").symlink_to(secret)
+    with pytest.raises(ValueError, match="symlink"):
+        rollout("jb_ok")
+    assert not (tmp_path / "run").exists()
