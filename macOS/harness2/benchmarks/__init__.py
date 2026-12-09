@@ -18,5 +18,5 @@ macOS adaptation notes (BENCH-B, simplified port):
     - Supported path: `demo.DemoAdapter`, a self-contained ledger task.
     - jobbench, lab and workbuddy are upstream-only: they need the upstream `dataset/`
       tree, which this repo does not ship. They import cleanly but are not run on macOS.
-    - tasks.py, wb_render.py and jb_opencode_runner.py are kept as-is.
+    - tasks.py and wb_render.py are kept as-is; jb_opencode_runner.py was rewritten for macOS.
 """

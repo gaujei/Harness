@@ -15,7 +15,7 @@
 """Run one POSIX process with bounded output collection.
 
 ``cwd`` must be an existing, exclusively owned directory for this run. It also
-holds stdout.txt, stderr.txt, result.json and, only for complete output,
+holds stdout.txt (or ``stdout_name``), stderr.txt, result.json and, only for complete output,
 marker.json. Do not run multiple collectors in the same directory. The byte
 limit is shared by both streams; their relative ordering is not guaranteed.
 The marker certifies output preservation, not solver success. This module is
@@ -61,14 +61,22 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pass
 
 
-def run_bounded(argv, *, cwd, env, timeout, drain_grace, max_bytes, marker_metadata=None):
+def run_bounded(
+    argv, *, cwd, env, timeout, drain_grace, max_bytes, marker_metadata=None,
+    stdout_name="stdout.txt",
+):
     """Run argv and return the same dict written to result.json.
 
     ``timeout`` is the execution limit in seconds. After timeout, or after
     the direct child exits, the pipes have at most ``drain_grace`` seconds to
     reach EOF. Truncated bytes are discarded while pipes continue to drain.
     File-system operations and process creation themselves are not time-bounded.
+    ``stdout_name`` is the plain file name, inside ``cwd``, that receives stdout.
     """
+    if Path(stdout_name).name != stdout_name or stdout_name in (
+        "", "..", "stderr.txt", "result.json", "marker.json"
+    ):
+        raise ValueError(f"invalid stdout_name: {stdout_name!r}")
     if not math.isfinite(timeout) or timeout < 0:
         raise ValueError("timeout must be finite and non-negative")
     if not math.isfinite(drain_grace) or drain_grace < 0:
@@ -98,8 +106,8 @@ def run_bounded(argv, *, cwd, env, timeout, drain_grace, max_bytes, marker_metad
     selector = selectors.DefaultSelector()
     try:
         try:
-            for name in ("stdout", "stderr"):
-                files[name] = open(directory / f"{name}.txt", "wb", buffering=0)
+            for name, filename in (("stdout", stdout_name), ("stderr", "stderr.txt")):
+                files[name] = open(directory / filename, "wb", buffering=0)
         except OSError as exc:
             incomplete(f"output_open_error: {exc}")
         else:
@@ -218,6 +226,9 @@ def run_bounded(argv, *, cwd, env, timeout, drain_grace, max_bytes, marker_metad
     def update_result():
         result["output_complete"] = not reasons
         result["incomplete_reason"] = "; ".join(reasons) if reasons else None
+
+    # The child can write in cwd: discard any marker it created itself.
+    marker.unlink(missing_ok=True)
 
     update_result()
     try:
