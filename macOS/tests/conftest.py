@@ -50,6 +50,28 @@ def fake_opencode_bin(tmp_path: Path) -> str:
 
 
 @pytest.fixture
+def make_fake_opencode(tmp_path: Path):
+    """Factory for a fake opencode wrapper with its FAKE_OC_* settings baked in.
+
+    The settings live in the script itself because solver launches scrub the environment.
+    """
+
+    def _make(mode: str, **settings: str) -> str:
+        wrapper = tmp_path / f"fake_oc_{mode}"
+        env = {"FAKE_OC_MODE": mode, **settings}
+        exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
+        wrapper.write_text(
+            f"#!/bin/sh\n{exports}exec {shlex.quote(sys.executable)} "
+            f"{shlex.quote(_FAKE_OPENCODE_PATH)} \"$@\"\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        return str(wrapper)
+
+    return _make
+
+
+@pytest.fixture
 def tmp_workspace(tmp_path: Path) -> Path:
     """Create a temporary workspace directory for testing."""
     return tmp_path
