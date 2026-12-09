@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import pytest
 
-from harness2.benchmarks.jobbench import JobBenchAdapter
 from harness2.benchmarks.lab import LabAdapter
 from harness2.benchmarks.workbuddy import WorkBuddyAdapter
 from harness2.substrate.base import Install, RunRequest
 
 
-@pytest.mark.parametrize("adapter_cls", [JobBenchAdapter, LabAdapter, WorkBuddyAdapter])
+@pytest.mark.parametrize("adapter_cls", [LabAdapter, WorkBuddyAdapter])
 def test_launcher_is_callable_and_reports_not_implemented(adapter_cls, tmp_path):
     install = Install(staging_dir=tmp_path, fingerprint="fp")
     launcher = adapter_cls(dataset_root=tmp_path).create_launcher(install)
