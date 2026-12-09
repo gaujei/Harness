@@ -126,10 +126,33 @@ def os_env(env: dict[str, str], work: Path | str) -> dict[str, str]:
     return out
 
 
-def wrap_solver(argv: list[str], work: Path | str) -> tuple[list[str], dict[str, str]]:
+# Variables a solver may inherit. Everything else (API keys, tokens, cloud credentials, ...) is
+# dropped: the solver runs model-written code, so it must not see the operator's secrets.
+SOLVER_ENV_ALLOW = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "TZ", "COLORTERM",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+)
+SOLVER_ENV_ALLOW_PREFIX = ("LC_",)
+
+
+def scrub_env(env: dict[str, str]) -> dict[str, str]:
+    """Keep only the allow-listed variables of `env`."""
+    return {
+        k: v
+        for k, v in env.items()
+        if k in SOLVER_ENV_ALLOW or k.startswith(SOLVER_ENV_ALLOW_PREFIX)
+    }
+
+
+def wrap_solver(
+    argv: list[str], work: Path | str, extra_env: dict[str, str] | None = None
+) -> tuple[list[str], dict[str, str]]:
     """Wrap a solver launch (OpenCode or codex, via a benchmark runner) in the OS write boundary.
 
-    Returns the sandboxed argv and an environment whose TMPDIR is inside `work`. Raises
-    SandboxUnavailable when sandbox-exec is missing, so the solver never runs unconfined.
+    Returns the sandboxed argv and a scrubbed environment (allow-list only, plus `extra_env`
+    given explicitly by the caller) whose TMPDIR is inside `work`. Raises SandboxUnavailable
+    when sandbox-exec is missing, so the solver never runs unconfined.
     """
-    return os_wrap_argv(argv, work), os_env(dict(os.environ), work)
+    env = scrub_env(dict(os.environ))
+    env.update(extra_env or {})
+    return os_wrap_argv(argv, work), os_env(env, work)
