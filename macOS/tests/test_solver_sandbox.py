@@ -34,3 +34,19 @@ def test_wrap_solver_refuses_without_sandbox_exec(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "SANDBOX_EXEC", str(tmp_path / "missing-sandbox-exec"))
     with pytest.raises(sandbox.SandboxUnavailable):
         sandbox.wrap_solver(["python3", "-c", "pass"], tmp_path)
+
+
+def test_wrap_solver_scrubs_secrets_but_keeps_basics(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+    monkeypatch.setenv("LC_ALL", "C")
+    _, env = sandbox.wrap_solver(["python3"], tmp_path)
+    assert "OPENAI_API_KEY" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert env["LC_ALL"] == "C"
+    assert "PATH" in env
+
+
+def test_wrap_solver_passes_explicit_extra_env(tmp_path):
+    _, env = sandbox.wrap_solver(["python3"], tmp_path, {"OPENCODE_CONFIG_CONTENT": "{}"})
+    assert env["OPENCODE_CONFIG_CONTENT"] == "{}"
