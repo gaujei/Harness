@@ -14,34 +14,61 @@
 
 """JobBench adapter: tasks, splits, prompts, launcher bodies, deliverables and scores.
 
-Rollouts are addressed by LABEL, not by run directory: the run store is dataset-addressed
-and shared by every setting, so the run_id becomes the label.
-
-macOS simplified port (BENCH-B): upstream-only. Needs the upstream `dataset/` tree, which
-is not in this repo, and is not run by `harness2` on macOS. The supported benchmark path is
-`demo.DemoAdapter`. Kept importable so the upstream code stays readable.
+macOS port (BENCH-B): needs the upstream `dataset/` tree, which is not in this repo. Rollouts
+run through `jb_opencode_runner`. The adapter has no `spec`, `substrate` or rubric `score`
+yet, so the `harness2` sweep cannot drive JobBench; `demo.DemoAdapter` remains the only
+end-to-end path.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
-import re
 import shutil
-import signal
-import subprocess
-import sys
-import tempfile
-import threading
-from dataclasses import replace
-from datetime import datetime
+import stat
 from pathlib import Path
 from typing import Any, Mapping
 
 from .. import config
+from ..core import runmark
 from ..substrate.base import Install, Launcher, RunRequest
+from ..substrate.opencode import render_events
 from .tasks import discover_jb
 
+log = logging.getLogger(__name__)
+
+TRAJECTORY_MAX_CHARS = 200_000
+DELIVERABLE_MAX_FILES = 200
+DELIVERABLE_MAX_BYTES = 200_000
+
+
+def _run_dir_name(run_id: str) -> str:
+    """One flat directory name per run_id (core ids look like "<namespace>/<task>/<label>").
+
+    Flat, so that no run directory can sit inside another; the digest keeps names unique.
+    """
+    parts = run_id.split("/")
+    if any(not p or p.startswith(".") or "\\" in p or "\0" in p for p in parts):
+        raise ValueError(f"unsafe run id: {run_id!r}")
+    digest = hashlib.sha1(run_id.encode("utf-8")).hexdigest()[:10]
+    return "__".join(parts).encode("utf-8")[:120].decode("utf-8", "ignore") + "-" + digest
+
+
+def _deliverables(run_dir: Path) -> list[Path]:
+    """Non-empty regular files under deliverable/. Symlinks are never followed."""
+    root = Path(run_dir) / "deliverable"
+    if root.is_symlink() or not root.is_dir():
+        return []
+    found = []
+    for dirpath, _, filenames in os.walk(root):  # does not descend into symlinked dirs
+        for name in filenames:
+            path = Path(dirpath) / name
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                found.append(path)
+    return sorted(found)
 
 
 class JobBenchAdapter:
@@ -50,8 +77,16 @@ class JobBenchAdapter:
     # BenchSpec is not constructed here: the upstream `label=`/`repo=` form no longer matches
     # core.spec.BenchSpec. The macOS spec is decided in BENCH-B (§3.1.1).
 
-    def __init__(self, dataset_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        dataset_root: Path | None = None,
+        *,
+        runs_root: Path | None = None,
+        model: str | None = None,
+    ) -> None:
         self._dataset_root = dataset_root or (config.jb_repo() / "dataset" / "main")
+        self._runs_root = Path(runs_root or (config.ROOT / "runs" / "jobbench"))
+        self._model = config.SOLVER_MODEL_OC if model is None else model
 
     def tasks(self, split: str = "all") -> list[str]:
         """Task ids as "<profession>/<taskN>" (upstream format), from the dataset on disk."""
@@ -79,9 +114,101 @@ class JobBenchAdapter:
             raise FileNotFoundError(f"no task_folder for {task_id!r} under {self._dataset_root}")
         return folder
 
+    def base_harness(self) -> Path:
+        from .jb_opencode_runner import BASE_HARNESS
+
+        return BASE_HARNESS
+
+    def validate_tree(self, tree: dict[str, str]) -> None:
+        if not tree.get("systemprompt.md", "").strip():
+            raise ValueError("a JobBench harness needs a non-empty systemprompt.md")
+
+    def execute(
+        self, task_id: str, harness_dir: Path | None, run_id: str, *, timeout: int | None = None
+    ) -> Path:
+        """Run one rollout and return its run directory.
+
+        Idempotent by run_id: a finished run with the same task, harness and model is returned
+        as is. Anything else already under that id raises; nothing is overwritten.
+        """
+        from . import jb_opencode_runner as runner
+
+        task_folder = self._task_folder(task_id)
+        harness = Path(harness_dir) if harness_dir is not None else self.base_harness()
+        name = _run_dir_name(run_id)
+        run_dir = self._runs_root / name
+        # The record sits outside the run directory, where the solver cannot write.
+        record = self._runs_root / ".meta" / f"{name}.json"
+        wanted = {
+            "run_id": run_id,
+            "task_id": task_id,
+            "harness": runmark.fingerprint(harness),
+            "model": self._model,
+        }
+        record.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(record, "x", encoding="utf-8") as stream:  # also claims the run id
+                json.dump(wanted, stream)
+        except FileExistsError:
+            same = json.loads(record.read_text(encoding="utf-8") or "null") == wanted
+            if same and (run_dir / "marker.json").is_file():
+                return run_dir
+            raise FileExistsError(
+                f"run {run_id!r} already exists with different inputs or is unfinished: {run_dir}"
+            ) from None
+        if run_dir.exists():
+            record.unlink()
+            raise FileExistsError(f"run directory already exists: {run_dir}")
+        try:
+            runner.run_rollout(
+                task_folder,
+                run_dir,
+                model=self._model,
+                base_harness=harness,
+                timeout=timeout or runner.DEFAULT_TIMEOUT,
+                drain_grace=runner.DEFAULT_DRAIN_GRACE,
+                max_bytes=runner.DEFAULT_MAX_BYTES,
+            )
+        except BaseException:
+            # We created both just now; remove them so the id can be retried.
+            shutil.rmtree(run_dir, ignore_errors=True)
+            record.unlink(missing_ok=True)
+            raise
+        return run_dir
+
+    def delivered(self, run_dir: Path) -> bool:
+        return bool(_deliverables(run_dir))
+
+    def trajectory(self, run_dir: Path, *, obs_trunc: int) -> str:
+        stream = Path(run_dir) / "stream.jsonl"
+        if stream.is_symlink() or not stream.is_file():
+            return "(no trajectory)"
+        return render_events(stream, obs_trunc=obs_trunc, max_chars=TRAJECTORY_MAX_CHARS)
+
+    def deliverable_files(self, run_dir: Path) -> dict[str, str]:
+        """Relative name -> text. Binary files (including Office files) are only described."""
+        root = Path(run_dir) / "deliverable"
+        out = {}
+        for path in _deliverables(run_dir)[:DELIVERABLE_MAX_FILES]:
+            with open(path, "rb") as stream:
+                data = stream.read(DELIVERABLE_MAX_BYTES + 1)
+            size = path.stat().st_size
+            if b"\0" in data:
+                text = f"(binary file, {size} bytes)"
+            else:
+                text = data[:DELIVERABLE_MAX_BYTES].decode("utf-8", errors="replace")
+                if len(data) > DELIVERABLE_MAX_BYTES:
+                    text += f"\n(truncated; {size} bytes in total)"
+            out[path.relative_to(root).as_posix()] = text
+        return out
+
+    def deliverable_text(self, run_dir: Path) -> str:
+        files = self.deliverable_files(run_dir)
+        return "\n\n".join(f"### {name}\n{text}" for name, text in files.items())
+
     def create_launcher(self, install: Install) -> Launcher:
         """Create a launcher for JobBench."""
-        return _JobBenchLauncher(install, self._dataset_root)
+        return _JobBenchLauncher(self)
 
     def compute_score(
         self, task_id: str, result: Mapping[str, Any]
@@ -97,19 +224,29 @@ class JobBenchAdapter:
 
 
 class _JobBenchLauncher:
-    _MODULE = "harness2.benchmarks.jb_opencode_runner"
-
     """Internal launcher for JobBench rollouts."""
 
-    def __init__(self, install: Install, dataset_root: Path) -> None:
-        self._install = install
-        self._dataset_root = dataset_root
+    def __init__(self, adapter: JobBenchAdapter) -> None:
+        self._adapter = adapter
 
     def __call__(self, request: RunRequest, install: Install) -> list[Path]:
-        """Launcher entry point. Not implemented yet: the runner module has no entry point and
-        `run_task.py` is not in this repository. Fail loudly instead of reporting success."""
-        raise RuntimeError(
-            f"{self.__class__.__name__}: solver runner is not implemented "
-            f"({self._MODULE} has no entry point; task {request.task_ref!r} not run)"
-        )
+        """One run directory per run_id, in order.
 
+        Bad ids raise before anything runs. A rollout that cannot start does not stop the
+        others; its entry is a path that does not exist, which core records as a dead run.
+        """
+        self._adapter.task_files(request.task_ref)
+        names = [_run_dir_name(run_id) for run_id in request.run_ids]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate run ids")
+        dirs = []
+        for run_id, name in zip(request.run_ids, names):
+            try:
+                run_dir = self._adapter.execute(
+                    request.task_ref, install.staging_dir, run_id, timeout=request.timeout
+                )
+            except Exception as exc:
+                log.warning("JobBench run %s did not start: %s", run_id, exc)
+                run_dir = self._adapter._runs_root / ".missing" / name
+            dirs.append(run_dir)
+        return dirs
