@@ -167,13 +167,17 @@ def private_roots() -> list[Path]:
 
 
 def solver_profile(
-    work: Path | str, *, local_ports: Iterable[int] = (), private: Iterable[Path | str] = ()
+    work: Path | str,
+    *,
+    local_ports: Iterable[int] = (),
+    serve_ports: Iterable[int] = (),
+    private: Iterable[Path | str] = (),
 ) -> str:
     """`os_profile` plus the limits for a solver, which runs model-written code.
 
     It cannot read file contents under `private_roots()` or under `private`, except inside
     `work`. It has no network apart from outgoing connections to `local_ports` on this
-    machine. It cannot look up any system service: such services act outside the sandbox and
+    machine, and `serve_ports`, on which it may also listen (for a server of its own). It cannot look up any system service: such services act outside the sandbox and
     would hand it the clipboard, keychain items or preference files it cannot read itself.
     Apple Events, opening applications and creating launchd jobs are denied as well. It can
     signal and inspect only processes in its own sandbox, so it cannot stop other programs or
@@ -181,12 +185,22 @@ def solver_profile(
     does the home of another account kept outside /Users.
     """
     hidden = [*private_roots(), *(Path(p).resolve() for p in private)]
+    serve_ports = [int(p) for p in serve_ports]
+    listen = [
+        f'(allow {operation} (local ip "localhost:{port}"))'
+        for port in serve_ports
+        for operation in ("network-bind", "network-inbound")
+    ]
     rules = [
         "(deny file-read-data " + " ".join(f"(subpath {_quote(p)})" for p in hidden) + ")",
         # Later rules win, so this re-opens `work` even when it is under a hidden directory.
         f"(allow file-read-data (subpath {_quote(Path(work).resolve())}))",
         "(deny network*)",
-        *(f'(allow network-outbound (remote ip "localhost:{int(p)}"))' for p in local_ports),
+        *(
+            f'(allow network-outbound (remote ip "localhost:{int(p)}"))'
+            for p in (*local_ports, *serve_ports)
+        ),
+        *listen,
         "(deny appleevent-send)",
         "(deny lsopen)",
         "(deny job-creation)",
@@ -208,6 +222,7 @@ def wrap_solver(
     extra_env: dict[str, str] | None = None,
     *,
     local_ports: Iterable[int] = (),
+    serve_ports: Iterable[int] = (),
     private: Iterable[Path | str] = (),
 ) -> tuple[list[str], dict[str, str]]:
     """Wrap a solver launch (OpenCode or codex, via a benchmark runner) in `solver_profile`.
@@ -218,5 +233,7 @@ def wrap_solver(
     """
     env = scrub_env(dict(os.environ))
     env.update(extra_env or {})
-    profile = solver_profile(work, local_ports=local_ports, private=private)
+    profile = solver_profile(
+        work, local_ports=local_ports, serve_ports=serve_ports, private=private
+    )
     return _sandboxed(argv, profile), os_env(env, work)

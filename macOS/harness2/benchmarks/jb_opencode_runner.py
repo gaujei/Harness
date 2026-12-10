@@ -30,9 +30,16 @@ Run directory layout:
 The solver runs inside the OS sandbox (``sandbox.wrap_solver``) with a scrubbed
 environment, without ``--auto``, and with OpenCode's shell and web tools denied. It can write
 only to ``work/``. It cannot read home directories, mounted volumes, the task's source
-directory or the rest of the run directory, and its only network access is the local model
-server, so only ``lmstudio/`` and ``ollama/`` models work. The files that record the outcome
-are outside ``work/``, so the solver cannot change them.
+directory or the rest of the run directory. The files that record the outcome are outside
+``work/``, so the solver cannot change them.
+
+Its only network access is the local model server (so only ``lmstudio/`` and ``ollama/``
+models work) and one port for OpenCode itself: a server is started inside the sandbox on that
+port, with a random password, and the run connects to it. (``--standalone`` would pick its own
+port, which would mean opening every port.)
+
+Other machines can reach a solver that listens on that port unless the firewall rule in
+``scripts/jb-pf.conf`` is on. The runner cannot check this (reading the rules needs root).
 
 A solver that exits 0 still counts as failed if its event stream reports an error or if it
 left no deliverable.
@@ -59,7 +66,10 @@ import argparse
 import json
 import math
 import os
+import random
+import secrets
 import shutil
+import socket
 import sys
 from pathlib import Path
 from typing import Iterable
@@ -78,6 +88,10 @@ DEFAULT_TIMEOUT = 1800.0
 DEFAULT_DRAIN_GRACE = 5.0
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
 OLLAMA_PORT = 11434
+# The ports OpenCode's server may use. The sandbox cannot stop a solver that listens on its
+# port from being reached over the network, so the firewall rule in scripts/jb-pf.conf blocks
+# this range. Keep the two in step.
+SERVE_PORTS = range(47800, 47900)
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "0.0.0.0")
 
 EXIT_OK = 0
@@ -160,14 +174,59 @@ def _model_port(model: str) -> int:
     return parts.port or default or (443 if parts.scheme == "https" else 80)
 
 
+# Starts OpenCode's server, waits for it, runs the prompt against it. Both are inside the
+# sandbox. $1 = opencode, $2 = port, $3 = model, $4 = prompt.
+#
+# Ready means our own server says it listens on that port. That something answers on the port
+# is not enough: another program may have taken it after `_free_port` released it, and would
+# be sent the prompt and the password.
+_LAUNCH = """
+"$1" serve --hostname 127.0.0.1 --port "$2" > server.log 2>&1 &
+server=$!
+tries=0
+until kill -0 $server 2>/dev/null &&
+    /usr/bin/grep -qxF "server listening on http://127.0.0.1:$2" server.log; do
+  tries=$((tries + 1))
+  if [ $tries -ge 150 ] || ! kill -0 $server 2>/dev/null; then
+    echo "opencode server did not start:" >&2
+    cat server.log >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+"$1" run --server "http://127.0.0.1:$2" --model "$3" --format json "$4"
+status=$?
+kill $server 2>/dev/null
+exit $status
+"""
+
+
+def _free_port() -> int:
+    """A port in `SERVE_PORTS` that is free now, picked at random so runs rarely collide."""
+    for port in random.sample(SERVE_PORTS, len(SERVE_PORTS)):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError(f"no free port in {SERVE_PORTS.start}-{SERVE_PORTS.stop - 1}")
+
+
 def _reports_error(stream: Path) -> bool:
-    """Whether the event stream contains a top-level error event."""
+    """Whether the event stream contains a top-level error event.
+
+    A "retry" event also carries an error, but one OpenCode is recovering from; if it gives up
+    it reports an "error" event.
+    """
     for line in iter_event_lines(stream):
         try:
             event = json.loads(line or "")
         except (ValueError, RecursionError):
             continue
-        if isinstance(event, dict) and (event.get("type") == "error" or event.get("error")):
+        if not isinstance(event, dict) or event.get("type") == "retry":
+            continue
+        if event.get("type") == "error" or event.get("error"):
             return True
     return False
 
@@ -220,15 +279,18 @@ def run_rollout(
     (work / "deliverable").mkdir()
     _install_harness(work / "harness", work)
 
-    # `--standalone`: a shared background server would run outside the sandbox.
+    # Never the shared background server: it would run outside the sandbox.
+    server_port = _free_port()
     argv = [
-        config.OPENCODE_BIN, "run", "--standalone", "--model", model, "--format", "json",
+        "/bin/sh", "-c", _LAUNCH, "sh",
+        shutil.which(config.OPENCODE_BIN), str(server_port), model,
         instructions + PROMPT_SUFFIX,
     ]
     extra_env = {k: os.environ[k] for k in _provider_keys(model) if k in os.environ}
     extra_env.update(
         {
             "OPENCODE_CONFIG_CONTENT": _opencode_config(work, model),
+            "OPENCODE_PASSWORD": secrets.token_urlsafe(32),
             # The real home is unreadable; OpenCode's config and state live in `work`.
             "HOME": str(work / ".home"),
             "XDG_CONFIG_HOME": str(work / ".occonfig"),
@@ -242,6 +304,7 @@ def run_rollout(
         work,
         extra_env,
         local_ports=[port],
+        serve_ports=[server_port],
         # The task's directory holds its rubric next to the task folder.
         private=[task_folder.resolve().parent, run_dir, *private],
     )

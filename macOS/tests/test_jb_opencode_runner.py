@@ -81,8 +81,12 @@ def test_rollout_argv_and_scrubbed_env(rollout, tmp_path, monkeypatch):
     work = (tmp_path / "run").resolve() / "work"
     record = json.loads((work / "argv.json").read_text(encoding="utf-8"))
     argv = record["argv"][1:]
-    assert argv[:6] == ["run", "--standalone", "--model", "lmstudio/test-model", "--format", "json"]
-    assert argv[6].startswith("Write the report.")
+    assert argv[:2] == ["run", "--server"]
+    assert argv[2].startswith("http://127.0.0.1:")
+    assert argv[3:7] == ["--model", "lmstudio/test-model", "--format", "json"]
+    assert argv[7].startswith("Write the report.")
+    assert "--standalone" not in argv
+    assert "OPENCODE_PASSWORD" in record["env_keys"]
     assert "--auto" not in argv
     assert "OPENAI_API_KEY" not in record["env_keys"]
     assert "OPENCODE_CONFIG_CONTENT" in record["env_keys"]
@@ -255,3 +259,58 @@ def test_private_directories_cannot_be_left_out(task_folder, tmp_path):
             task_folder, tmp_path / "run", model="lmstudio/m", base_harness=BASELINE,
             timeout=1, drain_grace=1, max_bytes=1,
         )
+
+
+def test_a_server_that_cannot_start_fails_the_run(task_folder, tmp_path, monkeypatch):
+    broken = tmp_path / "broken-opencode"
+    broken.write_text("#!/bin/sh\necho no-server >&2\nexit 9\n", encoding="utf-8")
+    broken.chmod(0o755)
+    monkeypatch.setattr(config, "OPENCODE_BIN", str(broken))
+    result = runner.run_rollout(
+        task_folder, tmp_path / "run", model="lmstudio/m", base_harness=BASELINE,
+        timeout=30, drain_grace=2, max_bytes=100_000, private=[],
+    )
+    assert (result["status"], result["returncode"]) == ("failed", 1)
+    stderr = (tmp_path / "run" / "stderr.txt").read_text(encoding="utf-8")
+    assert "did not start" in stderr and "no-server" in stderr
+
+
+def test_a_port_taken_by_another_program_is_not_used(rollout, tmp_path, monkeypatch):
+    other, other_port = _listen()
+    with other:
+        monkeypatch.setattr(runner, "_free_port", lambda: other_port)
+        result = rollout("jb_ok")
+        other.setblocking(False)
+        with pytest.raises(BlockingIOError):  # nothing ever connected to it
+            other.accept()
+    assert (result["status"], result["returncode"]) == ("failed", 1)
+    assert not (tmp_path / "run" / "work" / "argv.json").exists()  # `run` never started
+    assert "did not start" in (tmp_path / "run" / "stderr.txt").read_text(encoding="utf-8")
+
+
+def test_the_server_port_is_one_the_firewall_rule_blocks(monkeypatch):
+    rule = (Path(__file__).resolve().parents[1] / "scripts" / "jb-pf.conf").read_text("utf-8")
+    first, last = runner.SERVE_PORTS.start, runner.SERVE_PORTS.stop - 1
+    assert f"port {first}:{last}\n" in rule
+    assert runner._free_port() in runner.SERVE_PORTS
+    taken, port = _listen()
+    with taken:
+        monkeypatch.setattr(runner, "SERVE_PORTS", range(port, port + 1))
+        with pytest.raises(RuntimeError, match="no free port"):
+            runner._free_port()
+
+
+@pytest.mark.parametrize(
+    "events,failed",
+    [
+        # As seen from OpenCode 2.4.1 when the model connection dropped and it recovered.
+        ([{"type": "retry", "attempt": 2, "error": {"type": "provider.transport"}}], False),
+        ([{"type": "retry", "error": {}}, {"type": "error", "error": {"type": "unknown"}}], True),
+        ([{"error": {"message": "no type"}}], True),
+        ([{"type": "text"}], False),
+    ],
+)
+def test_a_retried_error_is_not_a_failure(tmp_path, events, failed):
+    stream = tmp_path / "stream.jsonl"
+    stream.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+    assert runner._reports_error(stream) is failed
