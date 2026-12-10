@@ -92,3 +92,19 @@ def test_solver_cannot_use_system_services(tmp_path, command):
 def test_profile_quotes_paths(tmp_path):
     odd = tmp_path / 'a"b'
     assert 'a\\"b' in sandbox.solver_profile(odd)
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_read_preferences(tmp_path):
+    command = ["/usr/bin/defaults", "read", "-g", "AppleLocale"]
+    if subprocess.run(command, capture_output=True, timeout=30).returncode != 0:
+        pytest.skip("this account has no AppleLocale preference to try to read")
+    argv, env = sandbox.wrap_solver(command, tmp_path)
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0
+    assert not done.stdout.strip()
+
+
+@pytest.mark.parametrize("service", ["com.apple.securityd", "com.apple.cfprefsd.daemon"])
+def test_profile_denies_service(tmp_path, service):
+    assert f'(global-name "{service}")' in sandbox.solver_profile(tmp_path)

@@ -50,6 +50,7 @@ def rollout(monkeypatch, make_fake_opencode, task_folder, tmp_path):
             "timeout": 30,
             "drain_grace": 2,
             "max_bytes": 1_000_000,
+            "private": [],
             **kw,
         }
         return runner.run_rollout(task_folder, tmp_path / "run", **args)
@@ -240,6 +241,17 @@ def test_model_port_defaults(monkeypatch):
     monkeypatch.setattr(config, "LOCAL_BASE_URL", "http://localhost:4321/v1")
     monkeypatch.delenv("OLLAMA_HOST", raising=False)
     assert runner._model_port("lmstudio/m") == 4321
+    for url, port in (("https://localhost/v1", 443), ("http://localhost/v1", 80)):
+        monkeypatch.setattr(config, "LOCAL_BASE_URL", url)
+        assert runner._model_port("lmstudio/m") == port
     assert runner._model_port("ollama/m") == 11434
     monkeypatch.setenv("OLLAMA_HOST", "127.0.0.1:999")
     assert runner._model_port("ollama/m") == 999
+
+
+def test_private_directories_cannot_be_left_out(task_folder, tmp_path):
+    with pytest.raises(TypeError, match="private"):
+        runner.run_rollout(
+            task_folder, tmp_path / "run", model="lmstudio/m", base_harness=BASELINE,
+            timeout=1, drain_grace=1, max_bytes=1,
+        )

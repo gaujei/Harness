@@ -148,7 +148,7 @@ def _model_port(model: str) -> int:
     provider = model.partition("/")[0]
     if provider == "lmstudio":
         url = config.LOCAL_BASE_URL
-        default = 80
+        default = None  # whatever the URL's scheme implies
     elif provider == "ollama":
         url = os.environ.get("OLLAMA_HOST") or f"127.0.0.1:{OLLAMA_PORT}"
         default = OLLAMA_PORT
@@ -157,7 +157,7 @@ def _model_port(model: str) -> int:
     parts = urlsplit(url if "://" in url else f"http://{url}")
     if parts.hostname not in _LOCAL_HOSTS:
         raise ValueError(f"the model server must be on this machine: {url!r}")
-    return parts.port or default
+    return parts.port or default or (443 if parts.scheme == "https" else 80)
 
 
 def _reports_error(stream: Path) -> bool:
@@ -182,12 +182,13 @@ def run_rollout(
     timeout: float,
     drain_grace: float,
     max_bytes: int,
-    private: Iterable[Path] = (),
+    private: Iterable[Path],
 ) -> dict:
     """Run one rollout and return the dict written to ``result.json``.
 
-    ``private`` names more directories the solver must not read, such as the dataset (it holds
-    the grading rubrics) and other runs.
+    ``private`` names more directories the solver must not read: the dataset (it holds the
+    grading rubrics) and wherever other runs are kept. It is required so that no caller leaves
+    them readable by omission.
 
     ``run_dir`` must be new or empty: earlier results are never overwritten. A "failed"
     result with returncode 0 carries ``failure_reason``. Problems found before launch raise (ValueError, FileNotFoundError, FileExistsError, SandboxUnavailable);
