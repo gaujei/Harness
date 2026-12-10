@@ -14,12 +14,15 @@
 
 """Run one POSIX process with bounded output collection.
 
-``cwd`` must be an existing, exclusively owned directory for this run. It also
-holds stdout.txt (or ``stdout_name``), stderr.txt, result.json and, only for complete output,
-marker.json. Do not run multiple collectors in the same directory. The byte
-limit is shared by both streams; their relative ordering is not guaranteed.
-The marker certifies output preservation, not solver success. This module is
-not a sandbox and cannot terminate descendants that leave the process group.
+``cwd`` must be an existing, exclusively owned directory for this run.
+``output_dir`` (default: ``cwd``) holds stdout.txt (or ``stdout_name``),
+stderr.txt, result.json and, only for complete output, marker.json. When the
+process is not trusted, ``output_dir`` must be somewhere it cannot write.
+Do not run multiple collectors in the same directory. The byte limit is shared
+by both streams; their relative ordering is not guaranteed. The marker certifies
+output preservation, not solver success. The process group is killed once the
+process is done. This module is not a sandbox and cannot terminate descendants
+that leave the process group.
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 def run_bounded(
     argv, *, cwd, env, timeout, drain_grace, max_bytes, marker_metadata=None,
-    stdout_name="stdout.txt",
+    stdout_name="stdout.txt", output_dir=None,
 ):
     """Run argv and return the same dict written to result.json.
 
@@ -71,7 +74,7 @@ def run_bounded(
     the direct child exits, the pipes have at most ``drain_grace`` seconds to
     reach EOF. Truncated bytes are discarded while pipes continue to drain.
     File-system operations and process creation themselves are not time-bounded.
-    ``stdout_name`` is the plain file name, inside ``cwd``, that receives stdout.
+    ``stdout_name`` is the plain file name, inside ``output_dir``, that receives stdout.
     """
     if Path(stdout_name).name != stdout_name or stdout_name in (
         "", "..", "stderr.txt", "result.json", "marker.json"
@@ -84,7 +87,7 @@ def run_bounded(
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0:
         raise ValueError("max_bytes must be a non-negative integer")
 
-    directory = Path(cwd)
+    directory = Path(cwd if output_dir is None else output_dir)
     marker = directory / "marker.json"
     # A marker from an earlier run must never certify newly overwritten files.
     marker.unlink(missing_ok=True)
@@ -217,6 +220,11 @@ def run_bounded(
                     incomplete(f"process_cleanup_error: {exc}")
             if result["returncode"] is None:
                 result["returncode"] = proc.poll()
+            # Background descendants must not keep running after the result is recorded.
+            try:
+                _kill_group(proc)
+            except PermissionError:
+                pass  # macOS reports this for a group that has only exiting members
         for stream in files.values():
             try:
                 stream.close()
@@ -227,7 +235,7 @@ def run_bounded(
         result["output_complete"] = not reasons
         result["incomplete_reason"] = "; ".join(reasons) if reasons else None
 
-    # The child can write in cwd: discard any marker it created itself.
+    # If the child can write here, discard any marker it created itself.
     marker.unlink(missing_ok=True)
 
     update_result()

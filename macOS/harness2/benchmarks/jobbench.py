@@ -28,6 +28,7 @@ import logging
 import os
 import shutil
 import stat
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -57,9 +58,10 @@ def _run_dir_name(run_id: str) -> str:
 
 
 def _deliverables(run_dir: Path) -> list[Path]:
-    """Non-empty regular files under deliverable/. Symlinks are never followed."""
-    root = Path(run_dir) / "deliverable"
-    if root.is_symlink() or not root.is_dir():
+    """Non-empty regular files under work/deliverable/. Symlinks are never followed."""
+    work = Path(run_dir) / "work"
+    root = work / "deliverable"
+    if work.is_symlink() or root.is_symlink() or not root.is_dir():
         return []
     found = []
     for dirpath, _, filenames in os.walk(root):  # does not descend into symlinked dirs
@@ -69,6 +71,12 @@ def _deliverables(run_dir: Path) -> list[Path]:
             if stat.S_ISREG(info.st_mode) and info.st_size > 0:
                 found.append(path)
     return sorted(found)
+
+
+def _write_record(record: Path, value: dict) -> None:
+    tmp = record.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value), encoding="utf-8")
+    os.replace(tmp, record)
 
 
 class JobBenchAdapter:
@@ -128,8 +136,12 @@ class JobBenchAdapter:
     ) -> Path:
         """Run one rollout and return its run directory.
 
-        Idempotent by run_id: a finished run with the same task, harness and model is returned
-        as is. Anything else already under that id raises; nothing is overwritten.
+        Idempotent by run_id: a successful run with the same task, task files, harness and
+        model is returned as is. An unsuccessful one with the same inputs is moved to
+        `<runs_root>/.failed/` and run again. Different inputs under a used id, or a run with
+        no recorded outcome, raise. Nothing is overwritten.
+
+        Raises RuntimeError when the solver could not be launched or its output is incomplete.
         """
         from . import jb_opencode_runner as runner
 
@@ -137,30 +149,42 @@ class JobBenchAdapter:
         harness = Path(harness_dir) if harness_dir is not None else self.base_harness()
         name = _run_dir_name(run_id)
         run_dir = self._runs_root / name
-        # The record sits outside the run directory, where the solver cannot write.
+        # The record sits outside the work directory, where the solver cannot write.
         record = self._runs_root / ".meta" / f"{name}.json"
         wanted = {
             "run_id": run_id,
             "task_id": task_id,
+            "inputs": runmark.inputs_fingerprint(self.task_prompt(task_id), task_folder),
             "harness": runmark.fingerprint(harness),
             "model": self._model,
         }
         record.parent.mkdir(parents=True, exist_ok=True)
+        if record.exists():
+            try:
+                found = json.loads(record.read_text(encoding="utf-8"))
+                outcome = found.pop("outcome")
+            except (ValueError, KeyError, AttributeError):
+                found, outcome = None, None
+            if found != wanted:
+                raise FileExistsError(
+                    f"run {run_id!r} already exists with different inputs or is unfinished: "
+                    f"{run_dir}"
+                )
+            if outcome == {"status": "success", "output_complete": True}:
+                if not (run_dir / "marker.json").is_file():
+                    raise FileExistsError(f"run {run_id!r} has lost its marker: {run_dir}")
+                return run_dir
+            self._set_aside(name, run_dir, record)
         try:
-            with open(record, "x", encoding="utf-8") as stream:  # also claims the run id
+            with open(record, "x", encoding="utf-8") as stream:  # claims the run id
                 json.dump(wanted, stream)
         except FileExistsError:
-            same = json.loads(record.read_text(encoding="utf-8") or "null") == wanted
-            if same and (run_dir / "marker.json").is_file():
-                return run_dir
-            raise FileExistsError(
-                f"run {run_id!r} already exists with different inputs or is unfinished: {run_dir}"
-            ) from None
+            raise FileExistsError(f"run {run_id!r} was claimed by another caller") from None
         if run_dir.exists():
             record.unlink()
             raise FileExistsError(f"run directory already exists: {run_dir}")
         try:
-            runner.run_rollout(
+            result = runner.run_rollout(
                 task_folder,
                 run_dir,
                 model=self._model,
@@ -170,11 +194,33 @@ class JobBenchAdapter:
                 max_bytes=runner.DEFAULT_MAX_BYTES,
             )
         except BaseException:
-            # We created both just now; remove them so the id can be retried.
-            shutil.rmtree(run_dir, ignore_errors=True)
-            record.unlink(missing_ok=True)
+            if (run_dir / "stream.jsonl").exists():
+                # The solver was started: keep what it left, and let a later call retry.
+                _write_record(
+                    record,
+                    {**wanted, "outcome": {"status": "error", "output_complete": False}},
+                )
+            else:
+                # We created both just now; remove them so the id can be retried.
+                shutil.rmtree(run_dir, ignore_errors=True)
+                record.unlink(missing_ok=True)
             raise
+        outcome = {k: result[k] for k in ("status", "output_complete")}
+        _write_record(record, {**wanted, "outcome": outcome})
+        if result["status"] == "launch_error" or not result["output_complete"]:
+            raise RuntimeError(
+                f"run {run_id!r} did not complete: {result['incomplete_reason']} ({run_dir})"
+            )
         return run_dir
+
+    def _set_aside(self, name: str, run_dir: Path, record: Path) -> None:
+        """Move an unsuccessful run out of the way, keeping it for inspection."""
+        base = self._runs_root / ".failed" / name
+        base.mkdir(parents=True, exist_ok=True)
+        slot = Path(tempfile.mkdtemp(prefix="attempt-", dir=base))
+        os.rename(record, slot / "record.json")  # only one caller can win this
+        if run_dir.exists():
+            os.rename(run_dir, slot / "run")
 
     def delivered(self, run_dir: Path) -> bool:
         return bool(_deliverables(run_dir))
@@ -187,7 +233,7 @@ class JobBenchAdapter:
 
     def deliverable_files(self, run_dir: Path) -> dict[str, str]:
         """Relative name -> text. Binary files (including Office files) are only described."""
-        root = Path(run_dir) / "deliverable"
+        root = Path(run_dir) / "work" / "deliverable"
         out = {}
         for path in _deliverables(run_dir)[:DELIVERABLE_MAX_FILES]:
             with open(path, "rb") as stream:

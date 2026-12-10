@@ -45,7 +45,7 @@ def cli(monkeypatch, make_fake_opencode, tmp_path):
 def test_runner_cli_marker_exit_zero(cli, tmp_path):
     assert cli() == 0
     assert (tmp_path / "run" / "marker.json").is_file()
-    assert (tmp_path / "run" / "deliverable" / "answer.md").is_file()
+    assert (tmp_path / "run" / "work" / "deliverable" / "answer.md").is_file()
 
 
 def test_runner_cli_no_marker_exit_nonzero(cli, tmp_path):
@@ -100,6 +100,11 @@ def test_runner_cli_timeout_exit_four(cli):
 def test_runner_cli_nonzero_exit_five(cli, tmp_path):
     assert cli("jb_nonzero") == 5
     assert (tmp_path / "run" / "marker.json").is_file()
+
+
+@pytest.mark.parametrize("mode", ["jb_error_event", "jb_no_deliverable"])
+def test_runner_cli_exit_zero_solver_that_failed_exit_five(cli, mode):
+    assert cli(mode) == 5
 
 
 @pytest.mark.parametrize("status", ["timeout", "failed", "success"])

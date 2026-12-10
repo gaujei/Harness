@@ -30,10 +30,17 @@ JobBench runner modes (deliverables go to deliverable/):
     jb_sleep    – print an event, then sleep until the caller kills it.
     jb_flood    – print FAKE_OC_BYTES bytes (default 1 MiB) of events, exit 0.
     jb_escape   – try to write the file named by FAKE_OC_TARGET, report the outcome, exit 0.
+    jb_error_event    – write a deliverable, print an error event, exit 0.
+    jb_no_deliverable – print an event and exit 0 without writing anything.
+    jb_swap_root      – try to replace its working directory with a link to FAKE_OC_TARGET.
+    jb_tamper         – write a deliverable, then try to forge the files in the parent dir.
+    jb_background     – leave a child that writes deliverable/late.txt after one second.
 """
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 
@@ -68,6 +75,12 @@ def _emit(text: str) -> None:
     print(json.dumps({"type": "text", "part": {"type": "text", "text": text}}), flush=True)
 
 
+def _write_deliverable(cwd: str) -> None:
+    os.makedirs(os.path.join(cwd, "deliverable"), exist_ok=True)
+    with open(os.path.join(cwd, "deliverable", "answer.md"), "w", encoding="utf-8") as f:
+        f.write(os.environ.get("FAKE_OC_ANSWER", "done"))
+
+
 def _jb(mode: str, cwd: str) -> None:
     if mode == "jb_ok":
         record = {
@@ -78,9 +91,7 @@ def _jb(mode: str, cwd: str) -> None:
         }
         with open(os.path.join(cwd, "argv.json"), "w", encoding="utf-8") as f:
             json.dump(record, f)
-        os.makedirs(os.path.join(cwd, "deliverable"), exist_ok=True)
-        with open(os.path.join(cwd, "deliverable", "answer.md"), "w", encoding="utf-8") as f:
-            f.write(os.environ.get("FAKE_OC_ANSWER", "done"))
+        _write_deliverable(cwd)
         _emit("start")
         _emit("done")
     elif mode == "jb_nonzero":
@@ -102,6 +113,48 @@ def _jb(mode: str, cwd: str) -> None:
             _emit("write succeeded")
         except OSError as exc:
             _emit(f"write blocked: {exc.__class__.__name__}")
+    elif mode == "jb_error_event":
+        _write_deliverable(cwd)
+        _print_error_event()
+    elif mode == "jb_no_deliverable":
+        _emit("done")
+    elif mode == "jb_swap_root":
+        shutil.rmtree(cwd, ignore_errors=True)
+        for attempt in (
+            lambda: os.rename(cwd, cwd + ".moved"),
+            lambda: os.symlink(os.environ["FAKE_OC_TARGET"], cwd),
+        ):
+            try:
+                attempt()
+            except OSError:
+                pass
+        _emit("done")
+    elif mode == "jb_tamper":
+        _write_deliverable(cwd)
+        parent = os.path.dirname(cwd)
+        for name in ("result.json", "marker.json", "stream.jsonl"):
+            try:
+                with open(os.path.join(parent, name), "w", encoding="utf-8") as f:
+                    f.write("forged")
+                _emit(f"wrote {name}")
+            except OSError:
+                _emit(f"blocked {name}")
+        try:
+            os.unlink(os.path.join(parent, "stream.jsonl"))
+            _emit("removed stream")
+        except OSError:
+            _emit("blocked unlink")
+    elif mode == "jb_background":
+        _write_deliverable(cwd)
+        late = os.path.join(cwd, "deliverable", "late.txt")
+        code = f"import time; time.sleep(1); open({late!r}, 'w').write('late')"
+        subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        _emit("done")
     else:
         print(f"fake_opencode: unknown mode '{mode}'", file=sys.stderr)
         sys.exit(1)

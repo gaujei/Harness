@@ -52,7 +52,8 @@ def test_jobbench_launcher_fake_end_to_end(adapter, tmp_path):
     for run_dir, label in zip(dirs, ("a", "b")):
         assert f"__{label}-" in run_dir.name
         assert run_dir.parent == tmp_path / "runs"
-        assert "INSTALLED PROMPT" in (run_dir / "AGENTS.md").read_text(encoding="utf-8")
+        agents = run_dir / "work" / "AGENTS.md"
+        assert "INSTALLED PROMPT" in agents.read_text(encoding="utf-8")
         assert adapter.delivered(run_dir)
         assert adapter.deliverable_files(run_dir) == {"answer.md": "done"}
         assert adapter.deliverable_text(run_dir) == "### answer.md\ndone"
@@ -61,7 +62,7 @@ def test_jobbench_launcher_fake_end_to_end(adapter, tmp_path):
 
 def test_jobbench_execute_is_idempotent_and_never_overwrites(adapter, tmp_path):
     run_dir = adapter.execute(TASK, None, "r1")
-    (run_dir / "deliverable" / "answer.md").write_text("kept", encoding="utf-8")
+    (run_dir / "work" / "deliverable" / "answer.md").write_text("kept", encoding="utf-8")
     assert adapter.execute(TASK, None, "r1") == run_dir
     other = _install(adapter, tmp_path).staging_dir
     with pytest.raises(FileExistsError):
@@ -139,21 +140,27 @@ def test_jobbench_never_follows_links_in_artifacts(adapter, tmp_path):
     secret.mkdir()
     (secret / "key.txt").write_text("SECRET", encoding="utf-8")
     run = tmp_path / "run"
-    (run / "deliverable").mkdir(parents=True)
-    (run / "deliverable" / "file").symlink_to(secret / "key.txt")
-    (run / "deliverable" / "dir").symlink_to(secret)
+    root = run / "work" / "deliverable"
+    root.mkdir(parents=True)
+    (root / "file").symlink_to(secret / "key.txt")
+    (root / "dir").symlink_to(secret)
     (run / "stream.jsonl").symlink_to(secret / "key.txt")
     assert not adapter.delivered(run)
     assert adapter.deliverable_files(run) == {}
     assert "SECRET" not in adapter.trajectory(run, obs_trunc=10_000)
-    shutil.rmtree(run / "deliverable")
-    (run / "deliverable").symlink_to(secret)
+    shutil.rmtree(root)
+    root.symlink_to(secret)
+    assert adapter.deliverable_files(run) == {}
+    shutil.rmtree(run / "work")
+    (tmp_path / "other" / "deliverable").mkdir(parents=True)
+    (tmp_path / "other" / "deliverable" / "theirs.txt").write_text("x", encoding="utf-8")
+    (run / "work").symlink_to(tmp_path / "other")
     assert adapter.deliverable_files(run) == {}
 
 
 def test_jobbench_binary_and_large_files(adapter, tmp_path):
-    root = tmp_path / "deliverable"
-    root.mkdir()
+    root = tmp_path / "work" / "deliverable"
+    root.mkdir(parents=True)
     (root / "a.xlsx").write_bytes(b"PK\0\0data")
     (root / "b.txt").write_text("x" * 300_000, encoding="utf-8")
     (root / "empty").touch()
@@ -166,3 +173,60 @@ def test_jobbench_binary_and_large_files(adapter, tmp_path):
 @pytest.mark.parametrize("status,score", [("success", 1.0), ("timeout", 0.5), ("x", 0.0)])
 def test_jobbench_compute_score_unchanged(adapter, status, score):
     assert adapter.compute_score(TASK, {"status": status}) == score
+
+
+@pytest.mark.parametrize("mode", ["jb_nonzero", "jb_error_event", "jb_no_deliverable"])
+def test_jobbench_failed_run_is_retried_and_kept(
+    adapter, tmp_path, monkeypatch, make_fake_opencode, mode
+):
+    good = config.OPENCODE_BIN
+    monkeypatch.setattr(config, "OPENCODE_BIN", make_fake_opencode(mode))
+    run_dir = adapter.execute(TASK, None, "r1")
+    monkeypatch.setattr(config, "OPENCODE_BIN", good)
+    assert adapter.execute(TASK, None, "r1") == run_dir
+    assert adapter.deliverable_files(run_dir) == {"answer.md": "done"}
+    kept = list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run/result.json"))
+    assert len(kept) == 1
+
+
+def test_jobbench_missing_opencode_raises_and_leaves_no_run(adapter, tmp_path, monkeypatch):
+    good = config.OPENCODE_BIN
+    monkeypatch.setattr(config, "OPENCODE_BIN", str(tmp_path / "no-opencode"))
+    with pytest.raises(FileNotFoundError):
+        adapter.execute(TASK, None, "r1")
+    monkeypatch.setattr(config, "OPENCODE_BIN", good)
+    assert adapter.delivered(adapter.execute(TASK, None, "r1"))
+
+
+def test_jobbench_incomplete_output_raises(adapter, monkeypatch):
+    from harness2.benchmarks import jb_opencode_runner as runner
+
+    monkeypatch.setattr(runner, "DEFAULT_MAX_BYTES", 10)
+    with pytest.raises(RuntimeError, match="did not complete"):
+        adapter.execute(TASK, None, "r1")
+
+
+@pytest.mark.parametrize("change", ["TASK_INSTRUCTIONS.txt", "data.csv"])
+def test_jobbench_changed_task_is_not_reused(adapter, tmp_path, change):
+    adapter.execute(TASK, None, "r1")
+    folder = adapter.task_files(TASK)
+    (folder / change).write_text("corrected", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="different inputs"):
+        adapter.execute(TASK, None, "r1")
+
+
+def test_jobbench_keeps_the_run_when_finalizing_fails(adapter, tmp_path, monkeypatch):
+    from harness2.benchmarks import jb_opencode_runner as runner
+
+    real = runner._reports_error
+
+    def boom(stream):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runner, "_reports_error", boom)
+    with pytest.raises(OSError, match="disk full"):
+        adapter.execute(TASK, None, "r1")
+    assert list((tmp_path / "runs").glob("r1-*/work/deliverable/answer.md"))
+    monkeypatch.setattr(runner, "_reports_error", real)
+    assert adapter.delivered(adapter.execute(TASK, None, "r1"))
+    assert list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run/stream.jsonl"))
