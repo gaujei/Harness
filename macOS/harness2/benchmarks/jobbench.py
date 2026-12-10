@@ -237,15 +237,16 @@ class JobBenchAdapter:
     def _set_aside(self, name: str, run_dir: Path, record: Path) -> None:
         """Move an unsuccessful run out of the way, keeping it for inspection.
 
-        The record moves last: if this stops halfway, the record is still there and the next
-        call finishes the job.
+        The record is copied before the run moves and removed last: an archived run always has
+        its record beside it, and if this stops halfway the next call can finish the job.
         """
         base = self._runs_root / ".failed" / name
         base.mkdir(parents=True, exist_ok=True)
         slot = Path(tempfile.mkdtemp(prefix="attempt-", dir=base))
+        shutil.copyfile(record, slot / "record.json")
         if run_dir.exists():
             os.rename(run_dir, slot / "run")
-        os.rename(record, slot / "record.json")
+        record.unlink()
 
     def delivered(self, run_dir: Path) -> bool:
         return bool(_deliverables(run_dir))

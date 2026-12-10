@@ -14,7 +14,7 @@
 
 """JobBench adapter wired to the runner, with a fake opencode (runner plan, T5)."""
 
-import os
+import json
 import shutil
 from pathlib import Path
 
@@ -279,24 +279,44 @@ def test_jobbench_retries_after_the_outcome_could_not_be_recorded(
     assert list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run/result.json"))
 
 
-@pytest.mark.parametrize("failing", [".json", ""], ids=["record", "run_dir"])
+@pytest.mark.parametrize("step", ["copy_record", "move_run", "remove_record"])
 def test_jobbench_interrupted_set_aside_can_be_resumed(
-    adapter, tmp_path, monkeypatch, make_fake_opencode, failing
+    adapter, tmp_path, monkeypatch, make_fake_opencode, step
 ):
     good = config.OPENCODE_BIN
     monkeypatch.setattr(config, "OPENCODE_BIN", make_fake_opencode("jb_nonzero"))
     adapter.execute(TASK, None, "r1")
     monkeypatch.setattr(config, "OPENCODE_BIN", good)
-    real = os.rename
 
-    def rename(src, dst):
-        if Path(src).suffix == failing:
-            raise OSError("interrupted")
-        real(src, dst)
+    def interrupted(*args, **kwargs):
+        raise OSError("interrupted")
 
-    monkeypatch.setattr(jobbench.os, "rename", rename)
-    with pytest.raises(OSError, match="interrupted"):
-        adapter.execute(TASK, None, "r1")
-    monkeypatch.setattr(jobbench.os, "rename", real)
+    with monkeypatch.context() as broken:
+        if step == "copy_record":
+            copy = shutil.copyfile
+
+            def copyfile(src, dst, **kwargs):
+                if Path(dst).name == "record.json":
+                    interrupted()
+                return copy(src, dst, **kwargs)
+
+            broken.setattr(jobbench.shutil, "copyfile", copyfile)
+        elif step == "move_run":
+            broken.setattr(jobbench.os, "rename", interrupted)
+        else:
+            real = Path.unlink
+
+            def unlink(path, *args, **kwargs):
+                if path.parent.name == ".meta" and path.suffix == ".json":
+                    interrupted()
+                real(path, *args, **kwargs)
+
+            broken.setattr(Path, "unlink", unlink)
+        with pytest.raises(OSError, match="interrupted"):
+            adapter.execute(TASK, None, "r1")
     assert adapter.delivered(adapter.execute(TASK, None, "r1"))
-    assert list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run/result.json"))
+    archived = list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run"))
+    assert len(archived) == 1
+    # The archived run is never separated from the record that identifies it.
+    record = json.loads((archived[0].parent / "record.json").read_text(encoding="utf-8"))
+    assert (record["run_id"], record["outcome"]["status"]) == ("r1", "failed")
