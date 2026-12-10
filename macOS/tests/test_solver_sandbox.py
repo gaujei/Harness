@@ -105,6 +105,19 @@ def test_solver_cannot_read_preferences(tmp_path):
     assert not done.stdout.strip()
 
 
-@pytest.mark.parametrize("service", ["com.apple.securityd", "com.apple.cfprefsd.daemon"])
-def test_profile_denies_service(tmp_path, service):
-    assert f'(global-name "{service}")' in sandbox.solver_profile(tmp_path)
+def test_profile_denies_every_service_lookup(tmp_path):
+    profile = sandbox.solver_profile(tmp_path)
+    assert "(deny mach-lookup)\n" in profile
+    assert "(allow mach-lookup" not in profile
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_read_the_clipboard(tmp_path):
+    # The rarely used "font" pasteboard; nothing is written, so the user's clipboard is safe.
+    command = ["/usr/bin/pbpaste", "-pboard", "font"]
+    if subprocess.run(command, capture_output=True, timeout=30).returncode != 0:
+        pytest.skip("no pasteboard service in this session")
+    argv, env = sandbox.wrap_solver(command, tmp_path)
+    done = subprocess.run(argv, env=env, capture_output=True, timeout=30)
+    assert done.returncode != 0
+    assert not done.stdout

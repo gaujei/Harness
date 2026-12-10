@@ -160,18 +160,6 @@ def scrub_env(env: dict[str, str]) -> dict[str, str]:
     }
 
 
-# Services that would hand a solver what it cannot read itself: keychain items, and the
-# preference files under the home directory (served by cfprefsd).
-_DENIED_SERVICES = (
-    "com.apple.SecurityServer",
-    "com.apple.securityd",
-    "com.apple.securityd.xpc",
-    "com.apple.secd",
-    "com.apple.cfprefsd.daemon",
-    "com.apple.cfprefsd.agent",
-)
-
-
 def private_roots() -> list[Path]:
     """Directories a solver may never read: every user's home and mounted volumes."""
     homes = [Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir)]
@@ -185,9 +173,11 @@ def solver_profile(
 
     It cannot read file contents under `private_roots()` or under `private`, except inside
     `work`. It has no network apart from outgoing connections to `local_ports` on this
-    machine. It cannot send Apple Events, open applications, create launchd jobs, read user
-    preferences or reach the keychain. Other places, such as /private/tmp, stay readable, and
-    so does the home of another account kept outside /Users.
+    machine. It cannot look up any system service: such services act outside the sandbox and
+    would hand it the clipboard, keychain items or preference files it cannot read itself.
+    Apple Events, opening applications and creating launchd jobs are denied as well. Other
+    places, such as /private/tmp, stay readable, and so does the home of another account kept
+    outside /Users.
     """
     hidden = [*private_roots(), *(Path(p).resolve() for p in private)]
     rules = [
@@ -200,9 +190,7 @@ def solver_profile(
         "(deny lsopen)",
         "(deny job-creation)",
         "(deny user-preference-read)",
-        "(deny mach-lookup "
-        + " ".join(f'(global-name "{name}")' for name in _DENIED_SERVICES)
-        + ")",
+        "(deny mach-lookup)",
     ]
     return os_profile(work) + "".join(f"{rule}\n" for rule in rules)
 
