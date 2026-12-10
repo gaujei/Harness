@@ -94,13 +94,18 @@ class SandboxUnavailable(RuntimeError):
 
 
 def os_profile(work: Path | str) -> str:
-    """Seatbelt profile: deny all file writes except under `work` and a few device nodes."""
+    """Seatbelt profile: deny all file writes except under `work` and a few device nodes.
+
+    `work` itself cannot be removed or renamed, so it cannot be swapped for a symlink that
+    would redirect what the host later reads from it.
+    """
     root = str(Path(work).resolve())
     return (
         "(version 1)\n"
         "(allow default)\n"
         "(deny file-write*)\n"
         f'(allow file-write* (subpath "{root}"))\n'
+        f'(deny file-write-unlink (literal "{root}"))\n'
         '(allow file-write* (literal "/dev/null") (literal "/dev/tty") '
         '(literal "/dev/dtracehelper"))\n'
     )

@@ -15,6 +15,7 @@
 """run_rollout with a fake opencode under the real macOS sandbox (runner plan, T2/T3)."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -59,11 +60,12 @@ def test_rollout_success(rollout, tmp_path):
     run = tmp_path / "run"
     assert result["status"] == "success"
     assert result == json.loads((run / "result.json").read_text(encoding="utf-8"))
-    assert (run / "deliverable" / "answer.md").read_text(encoding="utf-8") == "the report"
-    assert (run / "task" / "data.csv").is_file()
-    assert (run / "harness" / "systemprompt.md").is_file()
+    work = run / "work"
+    assert (work / "deliverable" / "answer.md").read_text(encoding="utf-8") == "the report"
+    assert (work / "task" / "data.csv").is_file()
+    assert (work / "harness" / "systemprompt.md").is_file()
     system = (BASELINE / "systemprompt.md").read_text(encoding="utf-8").strip()
-    assert system in (run / "AGENTS.md").read_text(encoding="utf-8")
+    assert system in (work / "AGENTS.md").read_text(encoding="utf-8")
     events = (run / "stream.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(e)["part"]["text"] for e in events] == ["start", "done"]
     assert not (run / "stdout.txt").exists()
@@ -73,16 +75,16 @@ def test_rollout_success(rollout, tmp_path):
 def test_rollout_argv_and_scrubbed_env(rollout, tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
     rollout("jb_ok")
-    run = (tmp_path / "run").resolve()
-    record = json.loads((run / "argv.json").read_text(encoding="utf-8"))
+    work = (tmp_path / "run").resolve() / "work"
+    record = json.loads((work / "argv.json").read_text(encoding="utf-8"))
     argv = record["argv"][1:]
     assert argv[:6] == ["run", "--standalone", "--model", "lmstudio/test-model", "--format", "json"]
     assert argv[6].startswith("Write the report.")
     assert "--auto" not in argv
     assert "OPENAI_API_KEY" not in record["env_keys"]
     assert "OPENCODE_CONFIG_CONTENT" in record["env_keys"]
-    assert record["TMPDIR"] == str(run / ".tmp")
-    assert record["cwd"] == str(run)
+    assert record["TMPDIR"] == str(work / ".tmp")
+    assert record["cwd"] == str(work)
 
 
 def test_opencode_config_denies_shell_and_names_local_model(tmp_path):
@@ -111,7 +113,7 @@ def test_marker_absent_on_truncation(rollout, tmp_path):
 def test_rollout_sandbox_blocks_external_write(rollout, tmp_path):
     target = tmp_path / "outside.txt"
     result = rollout("jb_escape", {"FAKE_OC_TARGET": str(target)})
-    assert result["status"] == "success"
+    assert result["returncode"] == 0
     assert not target.exists()
     assert "write blocked" in (tmp_path / "run" / "stream.jsonl").read_text(encoding="utf-8")
 
@@ -121,7 +123,7 @@ def test_rollout_refuses_without_sandbox(rollout, tmp_path, monkeypatch):
     with pytest.raises(sandbox.SandboxUnavailable):
         rollout("jb_ok")
     assert not (tmp_path / "run" / "stream.jsonl").exists()
-    assert not (tmp_path / "run" / "argv.json").exists()
+    assert not (tmp_path / "run" / "work" / "argv.json").exists()
 
 
 def test_rollout_never_overwrites_a_run(rollout, tmp_path):
@@ -139,3 +141,45 @@ def test_rollout_rejects_symlink_in_task(rollout, task_folder, tmp_path):
     with pytest.raises(ValueError, match="symlink"):
         rollout("jb_ok")
     assert not (tmp_path / "run").exists()
+
+
+def test_error_event_with_exit_zero_is_a_failure(rollout, tmp_path):
+    result = rollout("jb_error_event")
+    assert (result["status"], result["returncode"]) == ("failed", 0)
+    assert result["failure_reason"] == "the solver reported an error"
+    assert result == json.loads((tmp_path / "run" / "result.json").read_text(encoding="utf-8"))
+
+
+def test_no_deliverable_is_a_failure(rollout):
+    result = rollout("jb_no_deliverable")
+    assert (result["status"], result["failure_reason"]) == ("failed", "no deliverable")
+
+
+def test_solver_cannot_swap_its_directory_for_a_link(rollout, tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "result.json").write_text("victim result", encoding="utf-8")
+    rollout("jb_swap_root", {"FAKE_OC_TARGET": str(victim)})
+    work = tmp_path / "run" / "work"
+    assert work.is_dir() and not work.is_symlink()
+    assert (victim / "result.json").read_text(encoding="utf-8") == "victim result"
+    assert sorted(p.name for p in victim.iterdir()) == ["result.json"]
+
+
+def test_solver_cannot_forge_the_outcome_files(rollout, tmp_path):
+    result = rollout("jb_tamper")
+    run = tmp_path / "run"
+    assert result["status"] == "success"
+    assert result == json.loads((run / "result.json").read_text(encoding="utf-8"))
+    assert json.loads((run / "marker.json").read_text(encoding="utf-8")) == {
+        "output_complete": True
+    }
+    stream = (run / "stream.jsonl").read_text(encoding="utf-8")
+    assert "forged" not in stream
+    assert stream.count("blocked") == 4
+
+
+def test_background_process_is_killed_when_the_solver_exits(rollout, tmp_path):
+    rollout("jb_background")
+    time.sleep(1.5)
+    assert not (tmp_path / "run" / "work" / "deliverable" / "late.txt").exists()

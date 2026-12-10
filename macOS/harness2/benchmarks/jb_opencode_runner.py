@@ -17,28 +17,33 @@
 
 Run directory layout:
 
-    task/          copy of the task folder
-    harness/       copy of the harness used for this run
-    deliverable/   what the solver hands in
-    AGENTS.md      the harness prose, appended to OpenCode's own system prompt
     stream.jsonl   solver stdout (OpenCode JSON events)
-    result.json    written by run_bounded
+    stderr.txt     solver stderr
+    result.json    the outcome
     marker.json    present only when the output was preserved completely
+    work/          the solver's working directory, the only place it can write
+      task/          copy of the task folder
+      harness/       copy of the harness used for this run
+      deliverable/   what the solver hands in
+      AGENTS.md      the harness prose, appended to OpenCode's own system prompt
 
 The solver runs inside the OS write boundary (``sandbox.wrap_solver``) with a scrubbed
-environment, without ``--auto``, and with OpenCode's shell and web tools denied. It can
-write anywhere under the run directory, including these files.
+environment, without ``--auto``, and with OpenCode's shell and web tools denied. The files
+that record the outcome are outside ``work/``, so the solver cannot change them.
+
+A solver that exits 0 still counts as failed if its event stream reports an error or if it
+left no deliverable.
 
 Command line (runner plan, T4):
 
     python -m harness2.benchmarks.jb_opencode_runner <task_id> <model> <run_dir>
 
 Exit codes:
-    0  solver succeeded and its output was preserved completely
+    0  solver succeeded, handed in a deliverable, and its output was preserved completely
     2  invalid argument, unknown task, or run directory not empty
     3  the solver could not be launched, or an internal error
     4  timeout
-    5  solver exited non-zero
+    5  solver exited non-zero, reported an error, or left no deliverable
     6  output incomplete or marker missing (takes priority over 4 and 5)
 
 A permission prompt is not recognised as such; it ends as 4 or 5 if it stalls or fails the
@@ -57,9 +62,9 @@ from pathlib import Path
 
 from .. import config
 from ..core import sandbox
-from ..core.run_outcome import run_bounded
+from ..core.run_outcome import _atomic_json, run_bounded
 from ..substrate.opencode import OPENCODE_SURFACE, _provider_keys
-from .jobbench import JobBenchAdapter
+from .jobbench import JobBenchAdapter, _deliverables
 
 BASE_HARNESS = Path(__file__).resolve().parents[1] / "third_party" / "jb_runner" / (
     "harness_baseline_oc"
@@ -131,6 +136,19 @@ def _opencode_config(run_dir: Path, model: str) -> str:
     return json.dumps(value)
 
 
+def _reports_error(stream: Path) -> bool:
+    """Whether the event stream contains a top-level error event."""
+    with open(stream, "rb") as lines:  # its size is bounded by max_bytes
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict) and (event.get("type") == "error" or event.get("error")):
+                return True
+    return False
+
+
 def run_rollout(
     task_folder: Path,
     run_dir: Path,
@@ -143,8 +161,8 @@ def run_rollout(
 ) -> dict:
     """Run one rollout and return the dict written to ``result.json``.
 
-    ``run_dir`` must be new or empty: earlier results are never overwritten. Problems found
-    before launch raise (ValueError, FileNotFoundError, FileExistsError, SandboxUnavailable);
+    ``run_dir`` must be new or empty: earlier results are never overwritten. A "failed"
+    result with returncode 0 carries ``failure_reason``. Problems found before launch raise (ValueError, FileNotFoundError, FileExistsError, SandboxUnavailable);
     a launched solver's outcome, including failure and timeout, is in the returned dict.
     """
     task_folder, run_dir, base_harness = Path(task_folder), Path(run_dir), Path(base_harness)
@@ -152,6 +170,9 @@ def run_rollout(
         raise ValueError("model is required")
     _require_plain_tree(task_folder)
     _require_plain_tree(base_harness)
+    # Checked here because sandbox-exec would turn a missing binary into a solver failure.
+    if shutil.which(config.OPENCODE_BIN) is None:
+        raise FileNotFoundError(f"opencode not found: {config.OPENCODE_BIN}")
     instructions = (task_folder / "TASK_INSTRUCTIONS.txt").read_text(encoding="utf-8")
 
     run_dir = run_dir.resolve()
@@ -162,10 +183,12 @@ def run_rollout(
     if any(run_dir.iterdir()):
         raise FileExistsError(f"run directory is not empty: {run_dir}")
 
-    shutil.copytree(task_folder, run_dir / "task")
-    shutil.copytree(base_harness, run_dir / "harness")
-    (run_dir / "deliverable").mkdir()
-    _install_harness(run_dir / "harness", run_dir)
+    work = run_dir / "work"
+    work.mkdir()
+    shutil.copytree(task_folder, work / "task")
+    shutil.copytree(base_harness, work / "harness")
+    (work / "deliverable").mkdir()
+    _install_harness(work / "harness", work)
 
     # `--standalone`: a shared background server would run outside the sandbox.
     argv = [
@@ -175,22 +198,33 @@ def run_rollout(
     extra_env = {k: os.environ[k] for k in _provider_keys(model) if k in os.environ}
     extra_env.update(
         {
-            "OPENCODE_CONFIG_CONTENT": _opencode_config(run_dir, model),
+            "OPENCODE_CONFIG_CONTENT": _opencode_config(work, model),
             # OpenCode's own state must live inside the write boundary.
-            "XDG_DATA_HOME": str(run_dir / ".ocdata"),
-            "XDG_STATE_HOME": str(run_dir / ".ocstate"),
+            "XDG_DATA_HOME": str(work / ".ocdata"),
+            "XDG_STATE_HOME": str(work / ".ocstate"),
         }
     )
-    argv, env = sandbox.wrap_solver(argv, run_dir, extra_env)
-    return run_bounded(
+    argv, env = sandbox.wrap_solver(argv, work, extra_env)
+    result = run_bounded(
         argv,
-        cwd=run_dir,
+        cwd=work,
+        output_dir=run_dir,
         env=env,
         timeout=timeout,
         drain_grace=drain_grace,
         max_bytes=max_bytes,
         stdout_name="stream.jsonl",
     )
+    if result["status"] == "success":
+        reason = None
+        if _reports_error(run_dir / "stream.jsonl"):
+            reason = "the solver reported an error"
+        elif not _deliverables(run_dir):
+            reason = "no deliverable"
+        if reason:
+            result.update(status="failed", failure_reason=reason)
+            _atomic_json(run_dir / "result.json", result)
+    return result
 
 
 def _positive_seconds(text: str) -> float:
@@ -253,9 +287,6 @@ def main(argv: list[str] | None = None) -> int:
         return fail(EXIT_INTERNAL, f"{type(exc).__name__}: {exc}")
     if not args.model.strip():
         return fail(EXIT_USAGE, "model is required")
-    # Checked here because sandbox-exec would turn a missing binary into a solver failure.
-    if shutil.which(config.OPENCODE_BIN) is None:
-        return fail(EXIT_INTERNAL, f"opencode not found: {config.OPENCODE_BIN}")
 
     try:
         result = run_rollout(
@@ -274,7 +305,11 @@ def main(argv: list[str] | None = None) -> int:
 
     code = exit_code(result, args.run_dir)
     if code != EXIT_OK:
-        reason = result["incomplete_reason"] or f"returncode {result['returncode']}"
+        reason = (
+            result["incomplete_reason"]
+            or result.get("failure_reason")
+            or f"returncode {result['returncode']}"
+        )
         return fail(code, f"{result['status']}: {reason}")
     return code
 
