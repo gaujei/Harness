@@ -175,9 +175,10 @@ def solver_profile(
     `work`. It has no network apart from outgoing connections to `local_ports` on this
     machine. It cannot look up any system service: such services act outside the sandbox and
     would hand it the clipboard, keychain items or preference files it cannot read itself.
-    Apple Events, opening applications and creating launchd jobs are denied as well. Other
-    places, such as /private/tmp, stay readable, and so does the home of another account kept
-    outside /Users.
+    Apple Events, opening applications and creating launchd jobs are denied as well. It can
+    signal and inspect only processes in its own sandbox, so it cannot stop other programs or
+    read the host's environment. Other places, such as /private/tmp, stay readable, and so
+    does the home of another account kept outside /Users.
     """
     hidden = [*private_roots(), *(Path(p).resolve() for p in private)]
     rules = [
@@ -191,6 +192,12 @@ def solver_profile(
         "(deny job-creation)",
         "(deny user-preference-read)",
         "(deny mach-lookup)",
+        "(deny signal)",
+        "(allow signal (target same-sandbox))",
+        "(deny process-info*)",
+        "(allow process-info* (target same-sandbox))",
+        # kern.procargs2 returns another process's arguments and environment.
+        '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
     ]
     return os_profile(work) + "".join(f"{rule}\n" for rule in rules)
 
