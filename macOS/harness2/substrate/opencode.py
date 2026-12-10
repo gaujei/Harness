@@ -375,8 +375,9 @@ def _clip(s, n: int) -> str:
     return s[:n] + _TRUNC_FMT.format(n=len(s) - n)
 
 
-# A line longer than this is not parsed: one event can expand to many times its size.
-EVENT_LINE_MAX = 2 * 1024 * 1024
+# A line longer than this is not parsed, because one event can expand to many times its size
+# in memory. Far above any real event; a longer one shows as unreadable.
+EVENT_LINE_MAX = 16 * 1024 * 1024
 
 
 def _render_event(ev: dict, text_tags: dict, *, obs_trunc: int, args_cap: int) -> list[str]:
@@ -479,12 +480,13 @@ def render_events(path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int
     except OSError as e:
         return f"(failed to read trajectory: {e})"
     total -= trailing
-    rendered = "".join(chunks).strip()
-    if not rendered:
+    if not chunks:
         return "(no parseable events in trajectory)"
+    rendered = "".join(chunks)
     if total > max_chars:
-        rendered = rendered[:max_chars] + "\n" + _TRUNC_FMT.format(n=total - max_chars)
-    return rendered
+        # Cut before stripping: whitespace at the boundary is part of the shown text.
+        return rendered[:max_chars] + "\n" + _TRUNC_FMT.format(n=total - max_chars)
+    return rendered.rstrip()
 
 
 __all__ = [

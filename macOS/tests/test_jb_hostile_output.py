@@ -156,3 +156,22 @@ def test_long_tool_name_is_not_cut(tmp_path):
     name = "t" * 300
     stream.write_text(json.dumps({"part": {"type": "tool", "tool": name}}), encoding="utf-8")
     assert name in opencode.render_events(stream, obs_trunc=100, max_chars=1000)
+
+
+@pytest.mark.parametrize("texts", [["x", "y  ", "z"], ["a", "b   "], ["  c  ", "d\n\n", "e\t"]])
+def test_truncation_matches_join_then_cut(tmp_path, texts):
+    stream = tmp_path / "stream.jsonl"
+    stream.write_text("".join(_event(t) for t in texts), encoding="utf-8")
+    whole = "\n".join(f"[ASSISTANT] {t}" for t in texts).strip()
+    for limit in range(1, len(whole) + 3):
+        expected = whole
+        if len(whole) > limit:
+            expected = whole[:limit] + "\n" + opencode._TRUNC_FMT.format(n=len(whole) - limit)
+        assert opencode.render_events(stream, obs_trunc=100, max_chars=limit) == expected, limit
+
+
+def test_a_long_real_event_is_still_read(tmp_path):
+    stream = tmp_path / "stream.jsonl"
+    stream.write_text(_event("z" * 3_000_000), encoding="utf-8")
+    rendered = opencode.render_events(stream, obs_trunc=20, max_chars=1000)
+    assert rendered.startswith("[ASSISTANT] " + "z" * 20)
