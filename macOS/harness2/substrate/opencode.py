@@ -375,6 +375,47 @@ def _clip(s, n: int) -> str:
     return s[:n] + _TRUNC_FMT.format(n=len(s) - n)
 
 
+def _render_event(ev: dict, text_tags: dict, *, obs_trunc: int, args_cap: int) -> list[str]:
+    """The lines for one event of the stream."""
+    err = ev.get("error")
+    if isinstance(err, dict):
+        data = err.get("data")
+        msg = (
+            (data.get("message") if isinstance(data, dict) else None)
+            or err.get("message")
+            or json.dumps(err)[:300]
+        )
+        return [f"[ERROR] {_clip(msg, 300)}"]
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else ev
+    ptype = part.get("type", ev.get("type"))
+    if ptype in text_tags:
+        txt = part.get("text") or part.get("content")
+        if isinstance(txt, str) and txt.strip():
+            return [f"[{text_tags[ptype]}] {_clip(txt, obs_trunc)}"]
+        return []
+    if ptype not in ("tool", "tool_use", "tool_call", "tool-invocation"):
+        return []
+    invocation = part.get("toolInvocation")
+    name = (
+        part.get("tool")
+        or ev.get("tool")
+        or part.get("name")
+        or (invocation.get("toolName") if isinstance(invocation, dict) else None)
+        or "tool"
+    )
+    state = part.get("state") if isinstance(part.get("state"), dict) else part
+    status = state.get("status", "")
+    tin = state.get("input") or part.get("input") or part.get("args")
+    tout = state.get("output") or state.get("result") or part.get("output")
+    args = json.dumps(tin, default=str, ensure_ascii=False) if tin is not None else ""
+    lines = [f"[ACTION] {_clip(name, 100)}({_clip(args, args_cap)})"]
+    if status == "error":
+        lines.append(f"[OBSERVATION ERROR] {_clip(state.get('error'), obs_trunc)}")
+    elif tout is not None:
+        lines.append(f"[OBSERVATION] {_clip(tout, obs_trunc)}")
+    return lines
+
+
 def render_events(path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int = 400) -> str:
     """Render OpenCode's `--format json` JSONL event stream into the shared grammar.
 
@@ -391,45 +432,17 @@ def render_events(path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int
         ln = ln.strip()
         if not ln.startswith("{"):
             continue
+        # The stream is written by an untrusted solver: skip whatever has an unexpected shape.
         try:
             ev = json.loads(ln)
+            if isinstance(ev, dict):
+                lines.extend(
+                    _render_event(ev, text_tags, obs_trunc=obs_trunc, args_cap=args_cap)
+                )
         except json.JSONDecodeError:
             continue
-        if not isinstance(ev, dict):
-            continue
-        err = ev.get("error")
-        if isinstance(err, dict):
-            msg = (
-                (err.get("data") or {}).get("message")
-                or err.get("message")
-                or json.dumps(err)[:300]
-            )
-            lines.append(f"[ERROR] {_clip(msg, 300)}")
-            continue
-        part = ev.get("part") if isinstance(ev.get("part"), dict) else ev
-        ptype = part.get("type", ev.get("type"))
-        if ptype in text_tags:
-            txt = part.get("text") or part.get("content")
-            if isinstance(txt, str) and txt.strip():
-                lines.append(f"[{text_tags[ptype]}] {_clip(txt, obs_trunc)}")
-        elif ptype in ("tool", "tool_use", "tool_call", "tool-invocation"):
-            name = (
-                part.get("tool")
-                or ev.get("tool")
-                or part.get("name")
-                or (part.get("toolInvocation") or {}).get("toolName")
-                or "tool"
-            )
-            state = part.get("state") if isinstance(part.get("state"), dict) else part
-            status = state.get("status", "")
-            tin = state.get("input") or part.get("input") or part.get("args")
-            tout = state.get("output") or state.get("result") or part.get("output")
-            args = json.dumps(tin, default=str, ensure_ascii=False) if tin is not None else ""
-            lines.append(f"[ACTION] {name}({_clip(args, args_cap)})")
-            if status == "error":
-                lines.append(f"[OBSERVATION ERROR] {_clip(state.get('error'), obs_trunc)}")
-            elif tout is not None:
-                lines.append(f"[OBSERVATION] {_clip(tout, obs_trunc)}")
+        except (AttributeError, TypeError, ValueError, RecursionError):
+            lines.append("[UNREADABLE EVENT]")
     rendered = "\n".join(lines).strip()
     if not rendered:
         return "(no parseable events in trajectory)"
