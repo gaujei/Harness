@@ -66,7 +66,7 @@ def _deliverables(run_dir: Path) -> list[Path]:
     """Non-empty regular files under work/deliverable/. Symlinks are never followed.
 
     The solver controls this tree: what cannot be examined is left out, and the walk stops
-    after DELIVERABLE_MAX_ENTRIES files.
+    after DELIVERABLE_MAX_ENTRIES entries of any kind.
     """
     work = Path(run_dir) / "work"
     root = work / "deliverable"
@@ -75,20 +75,29 @@ def _deliverables(run_dir: Path) -> list[Path]:
             return []
     except OSError:
         return []
-    found = []
+    found: list[Path] = []
+    pending = [os.fspath(root)]
     seen = 0
-    for dirpath, _, filenames in os.walk(root):  # does not descend into symlinked dirs
-        for name in filenames[: DELIVERABLE_MAX_ENTRIES - seen]:
-            path = Path(dirpath) / name
-            try:
-                info = path.lstat()
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode) and info.st_size > 0:
-                found.append(path)
-        seen += len(filenames)
-        if seen >= DELIVERABLE_MAX_ENTRIES:
-            break
+    while pending and seen < DELIVERABLE_MAX_ENTRIES:
+        try:
+            # scandir yields entries as they are read, so a huge directory is not listed whole.
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        info = None
+                    if info is None:
+                        pass
+                    elif stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                        found.append(Path(entry.path))
+                    if seen >= DELIVERABLE_MAX_ENTRIES:
+                        break
+        except OSError:
+            continue
     return sorted(found)
 
 

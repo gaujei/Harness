@@ -16,11 +16,13 @@
 
 import json
 import os
+import tracemalloc
 
 import pytest
 
 from harness2.benchmarks import jobbench
 from harness2.benchmarks.jobbench import JobBenchAdapter
+from harness2.substrate import opencode
 
 
 @pytest.fixture
@@ -95,3 +97,62 @@ def test_listing_stops_at_a_limit(adapter, run, monkeypatch):
     for i in range(50):
         (run / "work" / "deliverable" / f"{i}.txt").write_text("x", encoding="utf-8")
     assert len(adapter.deliverable_files(run)) == 10
+
+
+def test_empty_directories_count_towards_the_limit(adapter, run, monkeypatch):
+    monkeypatch.setattr(jobbench, "DELIVERABLE_MAX_ENTRIES", 10)
+    root = run / "work" / "deliverable"
+    for i in range(50):
+        (root / f"d{i}").mkdir()
+    real = os.scandir
+    opened = []
+
+    def counting(path):
+        opened.append(path)
+        return real(path)
+
+    monkeypatch.setattr(jobbench.os, "scandir", counting)
+    assert adapter.deliverable_files(run) == {}
+    assert len(opened) <= 11
+
+
+def test_nested_files_are_still_found(adapter, run):
+    root = run / "work" / "deliverable"
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "a" / "b" / "deep.txt").write_text("x", encoding="utf-8")
+    (root / "top.txt").write_text("y", encoding="utf-8")
+    assert list(adapter.deliverable_files(run)) == ["a/b/deep.txt", "top.txt"]
+
+
+def _event(text):
+    return json.dumps({"type": "text", "part": {"type": "text", "text": text}}) + "\n"
+
+
+def test_many_small_events_do_not_pile_up_in_memory(tmp_path):
+    stream = tmp_path / "stream.jsonl"
+    stream.write_text(_event("x" * 20) * 100_000, encoding="utf-8")  # about 7 MB
+    tracemalloc.start()
+    try:
+        rendered = opencode.render_events(stream, obs_trunc=100, max_chars=1000)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000
+    line = len("[ASSISTANT] " + "x" * 20)
+    dropped = 100_000 * (line + 1) - 1 - 1000
+    assert rendered.endswith(opencode._TRUNC_FMT.format(n=dropped))
+
+
+def test_over_long_line_is_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode, "EVENT_LINE_MAX", 200)
+    stream = tmp_path / "stream.jsonl"
+    stream.write_text(_event("a" * 5000) + _event("after"), encoding="utf-8")
+    rendered = opencode.render_events(stream, obs_trunc=100, max_chars=1000)
+    assert rendered == "[UNREADABLE EVENT]\n[ASSISTANT] after"
+
+
+def test_long_tool_name_is_not_cut(tmp_path):
+    stream = tmp_path / "stream.jsonl"
+    name = "t" * 300
+    stream.write_text(json.dumps({"part": {"type": "tool", "tool": name}}), encoding="utf-8")
+    assert name in opencode.render_events(stream, obs_trunc=100, max_chars=1000)

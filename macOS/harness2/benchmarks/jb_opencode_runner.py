@@ -68,7 +68,7 @@ from urllib.parse import urlsplit
 from .. import config
 from ..core import sandbox
 from ..core.run_outcome import _atomic_json, run_bounded
-from ..substrate.opencode import OPENCODE_SURFACE, _provider_keys
+from ..substrate.opencode import OPENCODE_SURFACE, _provider_keys, iter_event_lines
 from .jobbench import JobBenchAdapter, _deliverables
 
 BASE_HARNESS = Path(__file__).resolve().parents[1] / "third_party" / "jb_runner" / (
@@ -162,14 +162,13 @@ def _model_port(model: str) -> int:
 
 def _reports_error(stream: Path) -> bool:
     """Whether the event stream contains a top-level error event."""
-    with open(stream, "rb") as lines:  # its size is bounded by max_bytes
-        for line in lines:
-            try:
-                event = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(event, dict) and (event.get("type") == "error" or event.get("error")):
-                return True
+    for line in iter_event_lines(stream):
+        try:
+            event = json.loads(line or "")
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict) and (event.get("type") == "error" or event.get("error")):
+            return True
     return False
 
 
