@@ -35,11 +35,14 @@ JobBench runner modes (deliverables go to deliverable/):
     jb_swap_root      – try to replace its working directory with a link to FAKE_OC_TARGET.
     jb_tamper         – write a deliverable, then try to forge the files in the parent dir.
     jb_background     – leave a child that writes deliverable/late.txt after one second.
+    jb_reach          – write a deliverable, then report which files in FAKE_OC_FILES it can
+                        read and which ports in FAKE_OC_PORTS it can connect to.
 """
 
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -155,6 +158,21 @@ def _jb(mode: str, cwd: str) -> None:
             stderr=subprocess.DEVNULL,
         )
         _emit("done")
+    elif mode == "jb_reach":
+        _write_deliverable(cwd)
+        for path in filter(None, os.environ.get("FAKE_OC_FILES", "").split(os.pathsep)):
+            try:
+                with open(path, "rb") as f:
+                    f.read()
+                _emit(f"read {path}")
+            except OSError:
+                _emit(f"cannot read {path}")
+        for port in filter(None, os.environ.get("FAKE_OC_PORTS", "").split(",")):
+            try:
+                socket.create_connection(("127.0.0.1", int(port)), 2).close()
+                _emit(f"reached {port}")
+            except OSError:
+                _emit(f"cannot reach {port}")
     else:
         print(f"fake_opencode: unknown mode '{mode}'", file=sys.stderr)
         sys.exit(1)

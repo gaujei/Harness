@@ -16,6 +16,11 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import time
+from pathlib import Path
+
 import pytest
 
 from harness2.core import sandbox
@@ -50,3 +55,129 @@ def test_wrap_solver_scrubs_secrets_but_keeps_basics(tmp_path, monkeypatch):
 def test_wrap_solver_passes_explicit_extra_env(tmp_path):
     _, env = sandbox.wrap_solver(["python3"], tmp_path, {"OPENCODE_CONFIG_CONTENT": "{}"})
     assert env["OPENCODE_CONFIG_CONTENT"] == "{}"
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["/usr/bin/security", "find-generic-password", "-s", "harness2-no-such-item"],
+        ["/usr/bin/open", "-g", "-W", "{app}"],
+    ],
+    ids=["keychain", "open-app"],
+)
+def test_solver_cannot_use_system_services(tmp_path, command):
+    app = tmp_path / "Probe.app" / "Contents"
+    (app / "MacOS").mkdir(parents=True)
+    launched = tmp_path / "launched"
+    probe = app / "MacOS" / "probe"
+    probe.write_text(f"#!/bin/sh\ntouch '{launched}'\n", encoding="utf-8")
+    probe.chmod(0o755)
+    (app / "Info.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        "<key>CFBundleExecutable</key><string>probe</string>"
+        "<key>CFBundleIdentifier</key><string>local.harness2.probe</string>"
+        "<key>LSBackgroundOnly</key><true/></dict></plist>",
+        encoding="utf-8",
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    argv, env = sandbox.wrap_solver([a.format(app=app.parent) for a in command], work)
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0
+    assert not launched.exists()
+    if "security" in command[0]:
+        # Without the sandbox it is a plain "not found"; here the keychain is out of reach.
+        assert "SecKeychainSearchCreateFromAttributes" in done.stderr
+
+
+def test_profile_quotes_paths(tmp_path):
+    odd = tmp_path / 'a"b'
+    assert 'a\\"b' in sandbox.solver_profile(odd)
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_read_preferences(tmp_path):
+    command = ["/usr/bin/defaults", "read", "-g", "AppleLocale"]
+    if subprocess.run(command, capture_output=True, timeout=30).returncode != 0:
+        pytest.skip("this account has no AppleLocale preference to try to read")
+    argv, env = sandbox.wrap_solver(command, tmp_path)
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0
+    assert not done.stdout.strip()
+
+
+def test_profile_denies_every_service_lookup(tmp_path):
+    profile = sandbox.solver_profile(tmp_path)
+    assert "(deny mach-lookup)\n" in profile
+    assert "(allow mach-lookup" not in profile
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_read_the_clipboard(tmp_path):
+    # The rarely used "font" pasteboard; nothing is written, so the user's clipboard is safe.
+    command = ["/usr/bin/pbpaste", "-pboard", "font"]
+    if subprocess.run(command, capture_output=True, timeout=30).returncode != 0:
+        pytest.skip("no pasteboard service in this session")
+    argv, env = sandbox.wrap_solver(command, tmp_path)
+    done = subprocess.run(argv, env=env, capture_output=True, timeout=30)
+    assert done.returncode != 0
+    assert not done.stdout
+
+
+# CTL_KERN, KERN_PROCARGS2: the arguments and environment of the process given in argv[1].
+_READ_ENVIRONMENT = """
+import ctypes, sys
+libc = ctypes.CDLL(None)
+mib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))
+size = ctypes.c_size_t(1 << 20)
+buf = ctypes.create_string_buffer(size.value)
+rc = libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)
+print("leaked" if rc == 0 and b"HARNESS2-PROBE" in buf.raw[: size.value] else "hidden")
+"""
+
+
+@pytest.fixture
+def outsider():
+    """A process outside the sandbox, like the host, with a secret in its environment.
+
+    Not a system binary: macOS already hides the environment of those.
+    """
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+        env={"SECRET": "HARNESS2-PROBE"},
+    )
+    time.sleep(0.2)
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+def _solver(command, work):
+    argv, env = sandbox.wrap_solver(command, work)
+    return subprocess.run(argv, env=env, cwd=work, capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_read_another_process_environment(tmp_path, outsider):
+    command = [sys.executable, "-I", "-c", _READ_ENVIRONMENT, str(outsider.pid)]
+    unconfined = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert unconfined.stdout.strip() == "leaked"  # otherwise the test proves nothing
+    assert _solver(command, tmp_path).stdout.strip() == "hidden"
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_signal_other_processes(tmp_path, outsider):
+    done = _solver(["/bin/kill", "-KILL", str(outsider.pid)], tmp_path)
+    time.sleep(0.2)
+    assert done.returncode != 0
+    assert outsider.poll() is None
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_can_still_manage_its_own_children(tmp_path):
+    code = (
+        "import subprocess; p = subprocess.Popen(['/bin/sleep', '30']); "
+        "p.terminate(); p.wait(timeout=5); print('ok')"
+    )
+    assert _solver([sys.executable, "-I", "-c", code], tmp_path).stdout.strip() == "ok"

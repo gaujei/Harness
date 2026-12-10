@@ -15,6 +15,7 @@
 """run_rollout with a fake opencode under the real macOS sandbox (runner plan, T2/T3)."""
 
 import json
+import socket
 import time
 from pathlib import Path
 
@@ -31,8 +32,9 @@ BASELINE = (
 
 @pytest.fixture
 def task_folder(tmp_path):
-    folder = tmp_path / "task_folder"
-    folder.mkdir()
+    # As in the dataset: the task's own directory, which the solver cannot read.
+    folder = tmp_path / "task1" / "task_folder"
+    folder.mkdir(parents=True)
     (folder / "TASK_INSTRUCTIONS.txt").write_text("Write the report.", encoding="utf-8")
     (folder / "data.csv").write_text("a,b\n", encoding="utf-8")
     return folder
@@ -48,6 +50,7 @@ def rollout(monkeypatch, make_fake_opencode, task_folder, tmp_path):
             "timeout": 30,
             "drain_grace": 2,
             "max_bytes": 1_000_000,
+            "private": [],
             **kw,
         }
         return runner.run_rollout(task_folder, tmp_path / "run", **args)
@@ -183,3 +186,72 @@ def test_background_process_is_killed_when_the_solver_exits(rollout, tmp_path):
     rollout("jb_background")
     time.sleep(1.5)
     assert not (tmp_path / "run" / "work" / "deliverable" / "late.txt").exists()
+
+
+def _listen():
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+    return server, server.getsockname()[1]
+
+
+def test_solver_reads_only_what_it_may(rollout, task_folder, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    other = tmp_path / "other_runs"
+    secrets = [home / ".ssh" / "id", other / "result.json", task_folder.parent / "rubric.txt"]
+    for path in secrets:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("secret", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    own_record = tmp_path / "run" / "stream.jsonl"
+    files = [str(p.resolve()) for p in (*secrets, own_record)] + ["task/data.csv"]
+    result = rollout("jb_reach", {"FAKE_OC_FILES": ":".join(files)}, private=[other])
+    assert result["status"] == "success"
+    stream = (tmp_path / "run" / "stream.jsonl").read_text(encoding="utf-8")
+    texts = [json.loads(line)["part"]["text"] for line in stream.splitlines()]
+    assert texts[: len(files)] == [f"cannot read {f}" for f in files[:-1]] + ["read task/data.csv"]
+
+
+def test_solver_reaches_only_the_local_model(rollout, tmp_path, monkeypatch):
+    model, model_port = _listen()
+    other, other_port = _listen()
+    with model, other:
+        monkeypatch.setattr(config, "LOCAL_BASE_URL", f"http://127.0.0.1:{model_port}/v1")
+        rollout("jb_reach", {"FAKE_OC_PORTS": f"{model_port},{other_port}"})
+    stream = (tmp_path / "run" / "stream.jsonl").read_text(encoding="utf-8")
+    assert f"reached {model_port}" in stream
+    assert f"cannot reach {other_port}" in stream
+
+
+@pytest.mark.parametrize(
+    "model,url",
+    [
+        ("openai/gpt", "http://127.0.0.1:1234/v1"),
+        ("lmstudio/m", "http://192.0.2.1:1234/v1"),
+    ],
+)
+def test_rollout_refuses_a_model_that_is_not_local(rollout, tmp_path, monkeypatch, model, url):
+    monkeypatch.setattr(config, "LOCAL_BASE_URL", url)
+    with pytest.raises(ValueError):
+        rollout("jb_ok", model=model)
+    assert not (tmp_path / "run").exists()
+
+
+def test_model_port_defaults(monkeypatch):
+    monkeypatch.setattr(config, "LOCAL_BASE_URL", "http://localhost:4321/v1")
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    assert runner._model_port("lmstudio/m") == 4321
+    for url, port in (("https://localhost/v1", 443), ("http://localhost/v1", 80)):
+        monkeypatch.setattr(config, "LOCAL_BASE_URL", url)
+        assert runner._model_port("lmstudio/m") == port
+    assert runner._model_port("ollama/m") == 11434
+    monkeypatch.setenv("OLLAMA_HOST", "127.0.0.1:999")
+    assert runner._model_port("ollama/m") == 999
+
+
+def test_private_directories_cannot_be_left_out(task_folder, tmp_path):
+    with pytest.raises(TypeError, match="private"):
+        runner.run_rollout(
+            task_folder, tmp_path / "run", model="lmstudio/m", base_harness=BASELINE,
+            timeout=1, drain_grace=1, max_bytes=1,
+        )
