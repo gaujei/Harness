@@ -178,7 +178,19 @@ def _jb(mode: str, cwd: str) -> None:
         sys.exit(1)
 
 
+def _serve(port: int) -> None:
+    """`opencode serve`: listen until killed."""
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", port))
+    server.listen(8)
+    while True:
+        server.accept()[0].close()
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["serve"]:
+        _serve(int(sys.argv[sys.argv.index("--port") + 1]))
     mode = os.environ.get("FAKE_OC_MODE", "")
     cwd = os.getcwd()
 

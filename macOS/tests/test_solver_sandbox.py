@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import socket
 import subprocess
 import sys
 import time
@@ -181,3 +182,33 @@ def test_solver_can_still_manage_its_own_children(tmp_path):
         "p.terminate(); p.wait(timeout=5); print('ok')"
     )
     assert _solver([sys.executable, "-I", "-c", code], tmp_path).stdout.strip() == "ok"
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_may_listen_only_on_its_serve_port(tmp_path):
+    ports = []
+    for _ in range(2):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            ports.append(probe.getsockname()[1])
+    allowed, other = ports
+    code = """
+import socket, sys
+for port in map(int, sys.argv[1:]):
+    try:
+        server = socket.socket()
+        server.bind(("127.0.0.1", port))
+        server.listen(1)
+        socket.create_connection(("127.0.0.1", port), 2).close()
+        server.accept()[0].close()
+        print("served")
+    except OSError:
+        print("blocked")
+"""
+    argv, env = sandbox.wrap_solver(
+        [sys.executable, "-I", "-c", code, str(allowed), str(other)],
+        tmp_path,
+        serve_ports=[allowed],
+    )
+    done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert done.stdout.split() == ["served", "blocked"]
