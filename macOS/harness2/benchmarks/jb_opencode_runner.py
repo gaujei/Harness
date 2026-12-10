@@ -38,6 +38,9 @@ models work) and one port for OpenCode itself: a server is started inside the sa
 port, with a random password, and the run connects to it. (``--standalone`` would pick its own
 port, which would mean opening every port.)
 
+Other machines can reach a solver that listens on that port unless the firewall rule in
+``scripts/jb-pf.conf`` is on. The runner cannot check this (reading the rules needs root).
+
 A solver that exits 0 still counts as failed if its event stream reports an error or if it
 left no deliverable.
 
@@ -63,6 +66,7 @@ import argparse
 import json
 import math
 import os
+import random
 import secrets
 import shutil
 import socket
@@ -84,6 +88,10 @@ DEFAULT_TIMEOUT = 1800.0
 DEFAULT_DRAIN_GRACE = 5.0
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
 OLLAMA_PORT = 11434
+# The ports OpenCode's server may use. The sandbox cannot stop a solver that listens on its
+# port from being reached over the network, so the firewall rule in scripts/jb-pf.conf blocks
+# this range. Keep the two in step.
+SERVE_PORTS = range(47800, 47900)
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "0.0.0.0")
 
 EXIT_OK = 0
@@ -194,9 +202,15 @@ exit $status
 
 
 def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A port in `SERVE_PORTS` that is free now, picked at random so runs rarely collide."""
+    for port in random.sample(SERVE_PORTS, len(SERVE_PORTS)):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError(f"no free port in {SERVE_PORTS.start}-{SERVE_PORTS.stop - 1}")
 
 
 def _reports_error(stream: Path) -> bool:

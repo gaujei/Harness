@@ -288,6 +288,18 @@ def test_a_port_taken_by_another_program_is_not_used(rollout, tmp_path, monkeypa
     assert "did not start" in (tmp_path / "run" / "stderr.txt").read_text(encoding="utf-8")
 
 
+def test_the_server_port_is_one_the_firewall_rule_blocks(monkeypatch):
+    rule = (Path(__file__).resolve().parents[1] / "scripts" / "jb-pf.conf").read_text("utf-8")
+    first, last = runner.SERVE_PORTS.start, runner.SERVE_PORTS.stop - 1
+    assert f"port {first}:{last}\n" in rule
+    assert runner._free_port() in runner.SERVE_PORTS
+    taken, port = _listen()
+    with taken:
+        monkeypatch.setattr(runner, "SERVE_PORTS", range(port, port + 1))
+        with pytest.raises(RuntimeError, match="no free port"):
+            runner._free_port()
+
+
 @pytest.mark.parametrize(
     "events,failed",
     [
