@@ -45,6 +45,9 @@ log = logging.getLogger(__name__)
 TRAJECTORY_MAX_CHARS = 200_000
 DELIVERABLE_MAX_FILES = 200
 DELIVERABLE_MAX_BYTES = 200_000
+DELIVERABLE_MAX_ENTRIES = 10_000
+# Core turns a deliverable name into a file name, which the file system limits to 255 bytes.
+DELIVERABLE_MAX_NAME = 200
 
 
 def _run_dir_name(run_id: str) -> str:
@@ -60,19 +63,71 @@ def _run_dir_name(run_id: str) -> str:
 
 
 def _deliverables(run_dir: Path) -> list[Path]:
-    """Non-empty regular files under work/deliverable/. Symlinks are never followed."""
+    """Non-empty regular files under work/deliverable/. Symlinks are never followed.
+
+    The solver controls this tree: what cannot be examined is left out, and the walk stops
+    after DELIVERABLE_MAX_ENTRIES entries of any kind.
+    """
     work = Path(run_dir) / "work"
     root = work / "deliverable"
-    if work.is_symlink() or root.is_symlink() or not root.is_dir():
+    try:
+        if work.is_symlink() or root.is_symlink() or not root.is_dir():
+            return []
+    except OSError:
         return []
-    found = []
-    for dirpath, _, filenames in os.walk(root):  # does not descend into symlinked dirs
-        for name in filenames:
-            path = Path(dirpath) / name
-            info = path.lstat()
-            if stat.S_ISREG(info.st_mode) and info.st_size > 0:
-                found.append(path)
+    found: list[Path] = []
+    pending = [os.fspath(root)]
+    seen = 0
+    while pending and seen < DELIVERABLE_MAX_ENTRIES:
+        try:
+            # scandir yields entries as they are read, so a huge directory is not listed whole.
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        info = None
+                    if info is None:
+                        pass
+                    elif stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                        found.append(Path(entry.path))
+                    if seen >= DELIVERABLE_MAX_ENTRIES:
+                        break
+        except OSError:
+            continue
     return sorted(found)
+
+
+def _read_deliverable(path: Path) -> str:
+    """The file as text, or a description of why it is not shown."""
+    try:
+        # NONBLOCK and the fstat check: the path may have become a pipe or a link.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return "(unreadable file: not a regular file)"
+            data = stream.read(DELIVERABLE_MAX_BYTES + 1)
+    except OSError as exc:
+        return f"(unreadable file: {exc.strerror})"
+    if b"\0" in data:
+        return f"(binary file, {info.st_size} bytes)"
+    text = data[:DELIVERABLE_MAX_BYTES].decode("utf-8", errors="replace")
+    if len(data) > DELIVERABLE_MAX_BYTES:
+        text += f"\n(truncated; {info.st_size} bytes in total)"
+    return text
+
+
+def _short_name(name: str) -> str:
+    """Keep the end of an over-long relative name, with a digest so names stay distinct."""
+    if len(name.replace("/", "__").encode("utf-8", "replace")) <= DELIVERABLE_MAX_NAME:
+        return name
+    digest = hashlib.sha1(name.encode("utf-8", "replace")).hexdigest()[:10]
+    tail = name.rsplit("/", 1)[-1].encode("utf-8", "replace")[-150:]
+    return f"{digest}-{tail.decode('utf-8', 'ignore')}"
 
 
 def _write_record(record: Path, value: dict) -> None:
@@ -267,16 +322,7 @@ class JobBenchAdapter:
         root = Path(run_dir) / "work" / "deliverable"
         out = {}
         for path in _deliverables(run_dir)[:DELIVERABLE_MAX_FILES]:
-            with open(path, "rb") as stream:
-                data = stream.read(DELIVERABLE_MAX_BYTES + 1)
-            size = path.stat().st_size
-            if b"\0" in data:
-                text = f"(binary file, {size} bytes)"
-            else:
-                text = data[:DELIVERABLE_MAX_BYTES].decode("utf-8", errors="replace")
-                if len(data) > DELIVERABLE_MAX_BYTES:
-                    text += f"\n(truncated; {size} bytes in total)"
-            out[path.relative_to(root).as_posix()] = text
+            out[_short_name(path.relative_to(root).as_posix())] = _read_deliverable(path)
         return out
 
     def deliverable_text(self, run_dir: Path) -> str:

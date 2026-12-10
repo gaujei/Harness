@@ -375,6 +375,87 @@ def _clip(s, n: int) -> str:
     return s[:n] + _TRUNC_FMT.format(n=len(s) - n)
 
 
+# A line longer than this is not parsed, because one event can expand to many times its size
+# in memory. Far above any real event; a longer one shows as unreadable.
+EVENT_LINE_MAX = 16 * 1024 * 1024
+
+
+def _render_event(ev: dict, text_tags: dict, *, obs_trunc: int, args_cap: int) -> list[str]:
+    """The lines for one event of the stream."""
+    err = ev.get("error")
+    if isinstance(err, dict):
+        data = err.get("data")
+        msg = (
+            (data.get("message") if isinstance(data, dict) else None)
+            or err.get("message")
+            or json.dumps(err)[:300]
+        )
+        return [f"[ERROR] {_clip(msg, 300)}"]
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else ev
+    ptype = part.get("type", ev.get("type"))
+    if ptype in text_tags:
+        txt = part.get("text") or part.get("content")
+        if isinstance(txt, str) and txt.strip():
+            return [f"[{text_tags[ptype]}] {_clip(txt, obs_trunc)}"]
+        return []
+    if ptype not in ("tool", "tool_use", "tool_call", "tool-invocation"):
+        return []
+    invocation = part.get("toolInvocation")
+    name = (
+        part.get("tool")
+        or ev.get("tool")
+        or part.get("name")
+        or (invocation.get("toolName") if isinstance(invocation, dict) else None)
+        or "tool"
+    )
+    state = part.get("state") if isinstance(part.get("state"), dict) else part
+    status = state.get("status", "")
+    tin = state.get("input") or part.get("input") or part.get("args")
+    tout = state.get("output") or state.get("result") or part.get("output")
+    args = json.dumps(tin, default=str, ensure_ascii=False) if tin is not None else ""
+    lines = [f"[ACTION] {name}({_clip(args, args_cap)})"]
+    if status == "error":
+        lines.append(f"[OBSERVATION ERROR] {_clip(state.get('error'), obs_trunc)}")
+    elif tout is not None:
+        lines.append(f"[OBSERVATION] {_clip(tout, obs_trunc)}")
+    return lines
+
+
+def iter_event_lines(path: Path):
+    """The lines of an event stream, one at a time; `None` stands for one that is too long.
+
+    The stream is written by an untrusted solver, so it is never read whole.
+    """
+    with open(path, "rb") as stream:
+        while True:
+            raw = stream.readline(EVENT_LINE_MAX + 1)
+            if not raw:
+                return
+            if len(raw) <= EVENT_LINE_MAX or raw.endswith(b"\n"):
+                yield raw.decode("utf-8", errors="replace").strip()
+                continue
+            while raw and not raw.endswith(b"\n"):  # discard the rest of the line
+                raw = stream.readline(EVENT_LINE_MAX)
+            yield None
+
+
+def _render_line(ln: str | None, text_tags: dict, *, obs_trunc: int, args_cap: int) -> list[str]:
+    """The lines to show for one line of the stream; anything unexpected is skipped."""
+    if ln is None:
+        return ["[UNREADABLE EVENT]"]
+    if not ln.startswith("{"):
+        return []
+    try:
+        ev = json.loads(ln)
+        if not isinstance(ev, dict):
+            return []
+        return _render_event(ev, text_tags, obs_trunc=obs_trunc, args_cap=args_cap)
+    except json.JSONDecodeError:
+        return []
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return ["[UNREADABLE EVENT]"]
+
+
 def render_events(path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int = 400) -> str:
     """Render OpenCode's `--format json` JSONL event stream into the shared grammar.
 
@@ -382,61 +463,30 @@ def render_events(path: Path, *, obs_trunc: int, max_chars: int, args_trunc: int
     """
     text_tags = {"text": "ASSISTANT", "reasoning": "THINKING"}
     args_cap = int(args_trunc)
+    # Only the first max_chars are kept; the rest is just counted, so that a stream of
+    # millions of small events does not pile up in memory.
+    chunks: list[str] = []
+    total = held = trailing = 0
     try:
-        raw = Path(path).read_text(encoding="utf-8", errors="replace")
+        for ln in iter_event_lines(path):
+            for line in _render_line(ln, text_tags, obs_trunc=obs_trunc, args_cap=args_cap):
+                if total:
+                    line = "\n" + line
+                total += len(line)
+                trailing = len(line) - len(line.rstrip())
+                if held <= max_chars:
+                    chunks.append(line)
+                    held += len(line)
     except OSError as e:
         return f"(failed to read trajectory: {e})"
-    lines: list[str] = []
-    for ln in raw.splitlines():
-        ln = ln.strip()
-        if not ln.startswith("{"):
-            continue
-        try:
-            ev = json.loads(ln)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-        err = ev.get("error")
-        if isinstance(err, dict):
-            msg = (
-                (err.get("data") or {}).get("message")
-                or err.get("message")
-                or json.dumps(err)[:300]
-            )
-            lines.append(f"[ERROR] {_clip(msg, 300)}")
-            continue
-        part = ev.get("part") if isinstance(ev.get("part"), dict) else ev
-        ptype = part.get("type", ev.get("type"))
-        if ptype in text_tags:
-            txt = part.get("text") or part.get("content")
-            if isinstance(txt, str) and txt.strip():
-                lines.append(f"[{text_tags[ptype]}] {_clip(txt, obs_trunc)}")
-        elif ptype in ("tool", "tool_use", "tool_call", "tool-invocation"):
-            name = (
-                part.get("tool")
-                or ev.get("tool")
-                or part.get("name")
-                or (part.get("toolInvocation") or {}).get("toolName")
-                or "tool"
-            )
-            state = part.get("state") if isinstance(part.get("state"), dict) else part
-            status = state.get("status", "")
-            tin = state.get("input") or part.get("input") or part.get("args")
-            tout = state.get("output") or state.get("result") or part.get("output")
-            args = json.dumps(tin, default=str, ensure_ascii=False) if tin is not None else ""
-            lines.append(f"[ACTION] {name}({_clip(args, args_cap)})")
-            if status == "error":
-                lines.append(f"[OBSERVATION ERROR] {_clip(state.get('error'), obs_trunc)}")
-            elif tout is not None:
-                lines.append(f"[OBSERVATION] {_clip(tout, obs_trunc)}")
-    rendered = "\n".join(lines).strip()
-    if not rendered:
+    total -= trailing
+    if not chunks:
         return "(no parseable events in trajectory)"
-    if len(rendered) > max_chars:
-        dropped = len(rendered) - max_chars
-        rendered = rendered[:max_chars] + "\n" + _TRUNC_FMT.format(n=dropped)
-    return rendered
+    rendered = "".join(chunks)
+    if total > max_chars:
+        # Cut before stripping: whitespace at the boundary is part of the shown text.
+        return rendered[:max_chars] + "\n" + _TRUNC_FMT.format(n=total - max_chars)
+    return rendered.rstrip()
 
 
 __all__ = [
