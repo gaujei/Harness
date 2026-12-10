@@ -184,6 +184,7 @@ def _serve(port: int) -> None:
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind(("127.0.0.1", port))
     server.listen(8)
+    print(f"server listening on http://127.0.0.1:{port}", flush=True)
     while True:
         server.accept()[0].close()
 

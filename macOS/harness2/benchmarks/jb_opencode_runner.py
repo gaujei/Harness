@@ -168,11 +168,16 @@ def _model_port(model: str) -> int:
 
 # Starts OpenCode's server, waits for it, runs the prompt against it. Both are inside the
 # sandbox. $1 = opencode, $2 = port, $3 = model, $4 = prompt.
+#
+# Ready means our own server says it listens on that port. That something answers on the port
+# is not enough: another program may have taken it after `_free_port` released it, and would
+# be sent the prompt and the password.
 _LAUNCH = """
 "$1" serve --hostname 127.0.0.1 --port "$2" > server.log 2>&1 &
 server=$!
 tries=0
-until /usr/bin/nc -z 127.0.0.1 "$2" 2>/dev/null; do
+until kill -0 $server 2>/dev/null &&
+    /usr/bin/grep -qxF "server listening on http://127.0.0.1:$2" server.log; do
   tries=$((tries + 1))
   if [ $tries -ge 150 ] || ! kill -0 $server 2>/dev/null; then
     echo "opencode server did not start:" >&2

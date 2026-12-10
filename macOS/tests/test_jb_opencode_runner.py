@@ -275,6 +275,19 @@ def test_a_server_that_cannot_start_fails_the_run(task_folder, tmp_path, monkeyp
     assert "did not start" in stderr and "no-server" in stderr
 
 
+def test_a_port_taken_by_another_program_is_not_used(rollout, tmp_path, monkeypatch):
+    other, other_port = _listen()
+    with other:
+        monkeypatch.setattr(runner, "_free_port", lambda: other_port)
+        result = rollout("jb_ok")
+        other.setblocking(False)
+        with pytest.raises(BlockingIOError):  # nothing ever connected to it
+            other.accept()
+    assert (result["status"], result["returncode"]) == ("failed", 1)
+    assert not (tmp_path / "run" / "work" / "argv.json").exists()  # `run` never started
+    assert "did not start" in (tmp_path / "run" / "stderr.txt").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "events,failed",
     [
