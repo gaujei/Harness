@@ -22,6 +22,7 @@ macOS adaptation notes:
 import json
 import os
 import shlex
+import shutil
 import stat
 import sys
 import tempfile
@@ -59,10 +60,13 @@ def make_fake_opencode(tmp_path: Path):
     def _make(mode: str, **settings: str) -> str:
         wrapper = tmp_path / f"fake_oc_{mode}"
         env = {"FAKE_OC_MODE": mode, **settings}
+        # The solver sandbox hides home directories, where this checkout may live.
+        script = tmp_path / "fake_opencode.py"
+        shutil.copyfile(_FAKE_OPENCODE_PATH, script)
         exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
         wrapper.write_text(
             f"#!/bin/sh\n{exports}exec {shlex.quote(sys.executable)} "
-            f"{shlex.quote(_FAKE_OPENCODE_PATH)} \"$@\"\n",
+            f"{shlex.quote(str(script))} \"$@\"\n",
             encoding="utf-8",
         )
         wrapper.chmod(0o755)

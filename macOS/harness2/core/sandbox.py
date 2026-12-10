@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -93,19 +94,25 @@ class SandboxUnavailable(RuntimeError):
     """Raised instead of running an OpenCode session without the OS-level boundary."""
 
 
+def _quote(path: Path | str) -> str:
+    """A path as a Seatbelt string literal."""
+    escaped = str(path).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 def os_profile(work: Path | str) -> str:
     """Seatbelt profile: deny all file writes except under `work` and a few device nodes.
 
     `work` itself cannot be removed or renamed, so it cannot be swapped for a symlink that
     would redirect what the host later reads from it.
     """
-    root = str(Path(work).resolve())
+    root = _quote(Path(work).resolve())
     return (
         "(version 1)\n"
         "(allow default)\n"
         "(deny file-write*)\n"
-        f'(allow file-write* (subpath "{root}"))\n'
-        f'(deny file-write-unlink (literal "{root}"))\n'
+        f"(allow file-write* (subpath {root}))\n"
+        f"(deny file-write-unlink (literal {root}))\n"
         '(allow file-write* (literal "/dev/null") (literal "/dev/tty") '
         '(literal "/dev/dtracehelper"))\n'
     )
@@ -113,12 +120,16 @@ def os_profile(work: Path | str) -> str:
 
 def os_wrap_argv(argv: list[str], work: Path | str) -> list[str]:
     """Prefix `argv` with `sandbox-exec -p <profile>`. Refuses if sandbox-exec is missing."""
+    return _sandboxed(argv, os_profile(work))
+
+
+def _sandboxed(argv: list[str], profile: str) -> list[str]:
     if not Path(SANDBOX_EXEC).is_file():
         raise SandboxUnavailable(
             f"{SANDBOX_EXEC} not found; refusing to run an OpenCode session without the "
             "OS-level write boundary"
         )
-    return [SANDBOX_EXEC, "-p", os_profile(work), *argv]
+    return [SANDBOX_EXEC, "-p", profile, *argv]
 
 
 def os_env(env: dict[str, str], work: Path | str) -> dict[str, str]:
@@ -149,10 +160,52 @@ def scrub_env(env: dict[str, str]) -> dict[str, str]:
     }
 
 
+# Reaching these services would let a solver read keychain items.
+_KEYCHAIN_SERVICES = ("com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.secd")
+
+
+def private_roots() -> list[Path]:
+    """Directories a solver may never read: every user's home and mounted volumes."""
+    homes = [Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir)]
+    return [*dict.fromkeys(p.resolve() for p in homes), Path("/Users"), Path("/Volumes")]
+
+
+def solver_profile(
+    work: Path | str, *, local_ports: Iterable[int] = (), private: Iterable[Path | str] = ()
+) -> str:
+    """`os_profile` plus the limits for a solver, which runs model-written code.
+
+    It cannot read file contents under `private_roots()` or under `private`, except inside
+    `work`. It has no network apart from outgoing connections to `local_ports` on this
+    machine. It cannot send Apple Events, open applications, create launchd jobs or reach the
+    keychain. Other places, such as /private/tmp, stay readable.
+    """
+    hidden = [*private_roots(), *(Path(p).resolve() for p in private)]
+    rules = [
+        "(deny file-read-data " + " ".join(f"(subpath {_quote(p)})" for p in hidden) + ")",
+        # Later rules win, so this re-opens `work` even when it is under a hidden directory.
+        f"(allow file-read-data (subpath {_quote(Path(work).resolve())}))",
+        "(deny network*)",
+        *(f'(allow network-outbound (remote ip "localhost:{int(p)}"))' for p in local_ports),
+        "(deny appleevent-send)",
+        "(deny lsopen)",
+        "(deny job-creation)",
+        "(deny mach-lookup "
+        + " ".join(f'(global-name "{name}")' for name in _KEYCHAIN_SERVICES)
+        + ")",
+    ]
+    return os_profile(work) + "".join(f"{rule}\n" for rule in rules)
+
+
 def wrap_solver(
-    argv: list[str], work: Path | str, extra_env: dict[str, str] | None = None
+    argv: list[str],
+    work: Path | str,
+    extra_env: dict[str, str] | None = None,
+    *,
+    local_ports: Iterable[int] = (),
+    private: Iterable[Path | str] = (),
 ) -> tuple[list[str], dict[str, str]]:
-    """Wrap a solver launch (OpenCode or codex, via a benchmark runner) in the OS write boundary.
+    """Wrap a solver launch (OpenCode or codex, via a benchmark runner) in `solver_profile`.
 
     Returns the sandboxed argv and a scrubbed environment (allow-list only, plus `extra_env`
     given explicitly by the caller) whose TMPDIR is inside `work`. Raises SandboxUnavailable
@@ -160,4 +213,5 @@ def wrap_solver(
     """
     env = scrub_env(dict(os.environ))
     env.update(extra_env or {})
-    return os_wrap_argv(argv, work), os_env(env, work)
+    profile = solver_profile(work, local_ports=local_ports, private=private)
+    return _sandboxed(argv, profile), os_env(env, work)

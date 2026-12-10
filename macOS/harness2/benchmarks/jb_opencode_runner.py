@@ -27,9 +27,12 @@ Run directory layout:
       deliverable/   what the solver hands in
       AGENTS.md      the harness prose, appended to OpenCode's own system prompt
 
-The solver runs inside the OS write boundary (``sandbox.wrap_solver``) with a scrubbed
-environment, without ``--auto``, and with OpenCode's shell and web tools denied. The files
-that record the outcome are outside ``work/``, so the solver cannot change them.
+The solver runs inside the OS sandbox (``sandbox.wrap_solver``) with a scrubbed
+environment, without ``--auto``, and with OpenCode's shell and web tools denied. It can write
+only to ``work/``. It cannot read home directories, mounted volumes, the task's source
+directory or the rest of the run directory, and its only network access is the local model
+server, so only ``lmstudio/`` and ``ollama/`` models work. The files that record the outcome
+are outside ``work/``, so the solver cannot change them.
 
 A solver that exits 0 still counts as failed if its event stream reports an error or if it
 left no deliverable.
@@ -59,6 +62,8 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from typing import Iterable
+from urllib.parse import urlsplit
 
 from .. import config
 from ..core import sandbox
@@ -72,6 +77,8 @@ BASE_HARNESS = Path(__file__).resolve().parents[1] / "third_party" / "jb_runner"
 DEFAULT_TIMEOUT = 1800.0
 DEFAULT_DRAIN_GRACE = 5.0
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
+OLLAMA_PORT = 11434
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "0.0.0.0")
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -136,6 +143,23 @@ def _opencode_config(run_dir: Path, model: str) -> str:
     return json.dumps(value)
 
 
+def _model_port(model: str) -> int:
+    """The port of the local server for `model`: the only network access a solver gets."""
+    provider = model.partition("/")[0]
+    if provider == "lmstudio":
+        url = config.LOCAL_BASE_URL
+        default = 80
+    elif provider == "ollama":
+        url = os.environ.get("OLLAMA_HOST") or f"127.0.0.1:{OLLAMA_PORT}"
+        default = OLLAMA_PORT
+    else:
+        raise ValueError(f"only local models (lmstudio/, ollama/) can run: {model!r}")
+    parts = urlsplit(url if "://" in url else f"http://{url}")
+    if parts.hostname not in _LOCAL_HOSTS:
+        raise ValueError(f"the model server must be on this machine: {url!r}")
+    return parts.port or default
+
+
 def _reports_error(stream: Path) -> bool:
     """Whether the event stream contains a top-level error event."""
     with open(stream, "rb") as lines:  # its size is bounded by max_bytes
@@ -158,8 +182,12 @@ def run_rollout(
     timeout: float,
     drain_grace: float,
     max_bytes: int,
+    private: Iterable[Path] = (),
 ) -> dict:
     """Run one rollout and return the dict written to ``result.json``.
+
+    ``private`` names more directories the solver must not read, such as the dataset (it holds
+    the grading rubrics) and other runs.
 
     ``run_dir`` must be new or empty: earlier results are never overwritten. A "failed"
     result with returncode 0 carries ``failure_reason``. Problems found before launch raise (ValueError, FileNotFoundError, FileExistsError, SandboxUnavailable);
@@ -168,6 +196,7 @@ def run_rollout(
     task_folder, run_dir, base_harness = Path(task_folder), Path(run_dir), Path(base_harness)
     if not model:
         raise ValueError("model is required")
+    port = _model_port(model)
     _require_plain_tree(task_folder)
     _require_plain_tree(base_harness)
     # Checked here because sandbox-exec would turn a missing binary into a solver failure.
@@ -185,6 +214,7 @@ def run_rollout(
 
     work = run_dir / "work"
     work.mkdir()
+    (work / ".home").mkdir()
     shutil.copytree(task_folder, work / "task")
     shutil.copytree(base_harness, work / "harness")
     (work / "deliverable").mkdir()
@@ -199,12 +229,22 @@ def run_rollout(
     extra_env.update(
         {
             "OPENCODE_CONFIG_CONTENT": _opencode_config(work, model),
-            # OpenCode's own state must live inside the write boundary.
+            # The real home is unreadable; OpenCode's config and state live in `work`.
+            "HOME": str(work / ".home"),
+            "XDG_CONFIG_HOME": str(work / ".occonfig"),
+            "XDG_CACHE_HOME": str(work / ".occache"),
             "XDG_DATA_HOME": str(work / ".ocdata"),
             "XDG_STATE_HOME": str(work / ".ocstate"),
         }
     )
-    argv, env = sandbox.wrap_solver(argv, work, extra_env)
+    argv, env = sandbox.wrap_solver(
+        argv,
+        work,
+        extra_env,
+        local_ports=[port],
+        # The task's directory holds its rubric next to the task folder.
+        private=[task_folder.resolve().parent, run_dir, *private],
+    )
     result = run_bounded(
         argv,
         cwd=work,
@@ -280,13 +320,18 @@ def main(argv: list[str] | None = None) -> int:
         return code
 
     try:
-        task_folder = JobBenchAdapter(args.dataset_root).task_files(args.task_id)
+        adapter = JobBenchAdapter(args.dataset_root)
+        task_folder = adapter.task_files(args.task_id)
     except (ValueError, FileNotFoundError) as exc:
         return fail(EXIT_USAGE, str(exc))
     except Exception as exc:
         return fail(EXIT_INTERNAL, f"{type(exc).__name__}: {exc}")
     if not args.model.strip():
         return fail(EXIT_USAGE, "model is required")
+    try:
+        _model_port(args.model)
+    except ValueError as exc:
+        return fail(EXIT_USAGE, str(exc))
 
     try:
         result = run_rollout(
@@ -297,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             drain_grace=args.drain_grace,
             max_bytes=args.max_bytes,
+            private=adapter.private_dirs(),
         )
     except FileExistsError as exc:
         return fail(EXIT_USAGE, str(exc))

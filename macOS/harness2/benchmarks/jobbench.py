@@ -109,6 +109,10 @@ class JobBenchAdapter:
         self._runs_root = Path(runs_root or (config.ROOT / "runs" / "jobbench"))
         self._model = config.SOLVER_MODEL_OC if model is None else model
 
+    def private_dirs(self) -> list[Path]:
+        """What a solver must not read: the dataset (with its rubrics) and other runs."""
+        return [Path(self._dataset_root), self._runs_root]
+
     def tasks(self, split: str = "all") -> list[str]:
         """Task ids as "<profession>/<taskN>" (upstream format), from the dataset on disk."""
         return list(discover_jb(self._dataset_root))
@@ -213,6 +217,7 @@ class JobBenchAdapter:
                 timeout=timeout or runner.DEFAULT_TIMEOUT,
                 drain_grace=runner.DEFAULT_DRAIN_GRACE,
                 max_bytes=runner.DEFAULT_MAX_BYTES,
+                private=self.private_dirs(),
             )
         except BaseException:
             if (run_dir / "stream.jsonl").exists():

@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from harness2.core import sandbox
@@ -50,3 +53,42 @@ def test_wrap_solver_scrubs_secrets_but_keeps_basics(tmp_path, monkeypatch):
 def test_wrap_solver_passes_explicit_extra_env(tmp_path):
     _, env = sandbox.wrap_solver(["python3"], tmp_path, {"OPENCODE_CONFIG_CONTENT": "{}"})
     assert env["OPENCODE_CONFIG_CONTENT"] == "{}"
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["/usr/bin/security", "find-generic-password", "-s", "harness2-no-such-item"],
+        ["/usr/bin/open", "-g", "-W", "{app}"],
+    ],
+    ids=["keychain", "open-app"],
+)
+def test_solver_cannot_use_system_services(tmp_path, command):
+    app = tmp_path / "Probe.app" / "Contents"
+    (app / "MacOS").mkdir(parents=True)
+    launched = tmp_path / "launched"
+    probe = app / "MacOS" / "probe"
+    probe.write_text(f"#!/bin/sh\ntouch '{launched}'\n", encoding="utf-8")
+    probe.chmod(0o755)
+    (app / "Info.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        "<key>CFBundleExecutable</key><string>probe</string>"
+        "<key>CFBundleIdentifier</key><string>local.harness2.probe</string>"
+        "<key>LSBackgroundOnly</key><true/></dict></plist>",
+        encoding="utf-8",
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    argv, env = sandbox.wrap_solver([a.format(app=app.parent) for a in command], work)
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0
+    assert not launched.exists()
+    if "security" in command[0]:
+        # Without the sandbox it is a plain "not found"; here the keychain is out of reach.
+        assert "SecKeychainSearchCreateFromAttributes" in done.stderr
+
+
+def test_profile_quotes_paths(tmp_path):
+    odd = tmp_path / 'a"b'
+    assert 'a\\"b' in sandbox.solver_profile(odd)
