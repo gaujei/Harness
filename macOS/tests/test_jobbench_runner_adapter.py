@@ -14,11 +14,14 @@
 
 """JobBench adapter wired to the runner, with a fake opencode (runner plan, T5)."""
 
+import os
 import shutil
+from pathlib import Path
 
 import pytest
 
 from harness2 import config
+from harness2.benchmarks import jobbench
 from harness2.benchmarks.jobbench import JobBenchAdapter
 from harness2.core import sandbox
 from harness2.substrate.base import Install, RunRequest
@@ -230,3 +233,70 @@ def test_jobbench_keeps_the_run_when_finalizing_fails(adapter, tmp_path, monkeyp
     monkeypatch.setattr(runner, "_reports_error", real)
     assert adapter.delivered(adapter.execute(TASK, None, "r1"))
     assert list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run/stream.jsonl"))
+
+
+def test_jobbench_second_caller_cannot_touch_a_running_retry(
+    adapter, monkeypatch, make_fake_opencode
+):
+    from harness2.benchmarks import jb_opencode_runner as runner
+
+    good = config.OPENCODE_BIN
+    monkeypatch.setattr(config, "OPENCODE_BIN", make_fake_opencode("jb_nonzero"))
+    adapter.execute(TASK, None, "r1")
+    monkeypatch.setattr(config, "OPENCODE_BIN", good)
+    real = runner.run_rollout
+    refused = []
+
+    def during_the_run(*args, **kwargs):
+        monkeypatch.setattr(runner, "run_rollout", real)
+        result = real(*args, **kwargs)
+        # The first caller has not recorded the outcome yet: it still owns the run.
+        with pytest.raises(FileExistsError, match="in use by another caller"):
+            adapter.execute(TASK, None, "r1")
+        refused.append(True)
+        return result
+
+    monkeypatch.setattr(runner, "run_rollout", during_the_run)
+    run_dir = adapter.execute(TASK, None, "r1")
+    assert refused and adapter.delivered(run_dir)
+
+
+def test_jobbench_retries_after_the_outcome_could_not_be_recorded(
+    adapter, tmp_path, monkeypatch
+):
+    real = jobbench._write_record
+
+    def fail_on_outcome(record, value):
+        if "outcome" in value:
+            raise OSError("disk full")
+        real(record, value)
+
+    monkeypatch.setattr(jobbench, "_write_record", fail_on_outcome)
+    with pytest.raises(OSError, match="disk full"):
+        adapter.execute(TASK, None, "r1")
+    monkeypatch.setattr(jobbench, "_write_record", real)
+    assert adapter.delivered(adapter.execute(TASK, None, "r1"))
+    assert list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run/result.json"))
+
+
+@pytest.mark.parametrize("failing", [".json", ""], ids=["record", "run_dir"])
+def test_jobbench_interrupted_set_aside_can_be_resumed(
+    adapter, tmp_path, monkeypatch, make_fake_opencode, failing
+):
+    good = config.OPENCODE_BIN
+    monkeypatch.setattr(config, "OPENCODE_BIN", make_fake_opencode("jb_nonzero"))
+    adapter.execute(TASK, None, "r1")
+    monkeypatch.setattr(config, "OPENCODE_BIN", good)
+    real = os.rename
+
+    def rename(src, dst):
+        if Path(src).suffix == failing:
+            raise OSError("interrupted")
+        real(src, dst)
+
+    monkeypatch.setattr(jobbench.os, "rename", rename)
+    with pytest.raises(OSError, match="interrupted"):
+        adapter.execute(TASK, None, "r1")
+    monkeypatch.setattr(jobbench.os, "rename", real)
+    assert adapter.delivered(adapter.execute(TASK, None, "r1"))
+    assert list((tmp_path / "runs" / ".failed").glob("*/attempt-*/run/result.json"))

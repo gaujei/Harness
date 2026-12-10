@@ -22,6 +22,8 @@ end-to-end path.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import logging
@@ -77,6 +79,17 @@ def _write_record(record: Path, value: dict) -> None:
     tmp = record.with_suffix(".tmp")
     tmp.write_text(json.dumps(value), encoding="utf-8")
     os.replace(tmp, record)
+
+
+@contextlib.contextmanager
+def _owned(lock: Path, run_id: str):
+    """Hold the run id while looking at or changing its run. Released if the process dies."""
+    with open(lock, "a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise FileExistsError(f"run {run_id!r} is in use by another caller") from None
+        yield
 
 
 class JobBenchAdapter:
@@ -137,9 +150,12 @@ class JobBenchAdapter:
         """Run one rollout and return its run directory.
 
         Idempotent by run_id: a successful run with the same task, task files, harness and
-        model is returned as is. An unsuccessful one with the same inputs is moved to
-        `<runs_root>/.failed/` and run again. Different inputs under a used id, or a run with
-        no recorded outcome, raise. Nothing is overwritten.
+        model is returned as is. An unsuccessful or interrupted one with the same inputs is
+        moved to `<runs_root>/.failed/` and run again. Different inputs under a used id raise,
+        and so does an id another caller is working on. Nothing is overwritten.
+
+        If this process is killed outright, its solver may outlive it; stop it before
+        retrying the same id, because the retry uses the same paths.
 
         Raises RuntimeError when the solver could not be launched or its output is incomplete.
         """
@@ -159,30 +175,35 @@ class JobBenchAdapter:
             "model": self._model,
         }
         record.parent.mkdir(parents=True, exist_ok=True)
+        with _owned(record.with_suffix(".lock"), run_id):
+            return self._run_or_reuse(
+                runner, wanted, name, run_dir, record, task_folder, harness, timeout
+            )
+
+    def _run_or_reuse(
+        self, runner, wanted, name, run_dir, record, task_folder, harness, timeout
+    ) -> Path:
+        """The body of `execute`; the caller holds the run id's lock."""
+        run_id = wanted["run_id"]
         if record.exists():
             try:
                 found = json.loads(record.read_text(encoding="utf-8"))
-                outcome = found.pop("outcome")
-            except (ValueError, KeyError, AttributeError):
+                # No outcome: whoever held the lock stopped before recording one.
+                outcome = found.pop("outcome", None)
+            except (ValueError, AttributeError):
                 found, outcome = None, None
             if found != wanted:
                 raise FileExistsError(
-                    f"run {run_id!r} already exists with different inputs or is unfinished: "
-                    f"{run_dir}"
+                    f"run {run_id!r} already exists with different inputs: {run_dir}"
                 )
             if outcome == {"status": "success", "output_complete": True}:
                 if not (run_dir / "marker.json").is_file():
                     raise FileExistsError(f"run {run_id!r} has lost its marker: {run_dir}")
                 return run_dir
             self._set_aside(name, run_dir, record)
-        try:
-            with open(record, "x", encoding="utf-8") as stream:  # claims the run id
-                json.dump(wanted, stream)
-        except FileExistsError:
-            raise FileExistsError(f"run {run_id!r} was claimed by another caller") from None
         if run_dir.exists():
-            record.unlink()
             raise FileExistsError(f"run directory already exists: {run_dir}")
+        _write_record(record, wanted)
         try:
             result = runner.run_rollout(
                 task_folder,
@@ -214,13 +235,17 @@ class JobBenchAdapter:
         return run_dir
 
     def _set_aside(self, name: str, run_dir: Path, record: Path) -> None:
-        """Move an unsuccessful run out of the way, keeping it for inspection."""
+        """Move an unsuccessful run out of the way, keeping it for inspection.
+
+        The record moves last: if this stops halfway, the record is still there and the next
+        call finishes the job.
+        """
         base = self._runs_root / ".failed" / name
         base.mkdir(parents=True, exist_ok=True)
         slot = Path(tempfile.mkdtemp(prefix="attempt-", dir=base))
-        os.rename(record, slot / "record.json")  # only one caller can win this
         if run_dir.exists():
             os.rename(run_dir, slot / "run")
+        os.rename(record, slot / "record.json")
 
     def delivered(self, run_dir: Path) -> bool:
         return bool(_deliverables(run_dir))
