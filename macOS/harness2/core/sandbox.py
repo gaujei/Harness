@@ -232,7 +232,11 @@ def solver_profile(
         "(deny lsopen)",
         "(deny job-creation)",
         # Drivers, the keyboard's among them. Programs working on files need none of them.
+        # Changing a driver's settings needs no open connection, so it is named too, and
+        # `iokit-open*` does not cover `iokit-open-service`.
         "(deny iokit-open*)",
+        "(deny iokit-open-service)",
+        "(deny iokit-set-properties)",
         "(deny user-preference-read)",
         "(deny mach-lookup)",
         # No service has this name, so this grants nothing. It is how `kill_leftovers`

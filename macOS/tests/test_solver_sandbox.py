@@ -301,3 +301,19 @@ def test_solver_cannot_open_hardware_drivers(tmp_path):
     results = dict(line.split() for line in done.stdout.splitlines())
     assert all(results[name] != "opened" for name in reachable), results
 
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_may_not_reach_drivers_by_any_route(tmp_path):
+    # Asks the kernel what is allowed, so that nothing is sent to a real driver.
+    code = (
+        "import ctypes, os, sys\n"
+        "check = ctypes.CDLL(None).sandbox_check\n"
+        "check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]\n"
+        "for operation in sys.argv[1:]:\n"
+        "    print(operation, check(os.getpid(), operation.encode(), 0))\n"
+    )
+    operations = ["iokit-open-user-client", "iokit-open-service", "iokit-set-properties"]
+    done = _in_sandbox(tmp_path, code, *operations)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [f"{operation} 1" for operation in operations]
+
