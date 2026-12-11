@@ -110,7 +110,14 @@ OUT=runs/sweep
 | `HARNESS2_JUDGE_API_KEY` | （空） | 評審端點的金鑰；端點在本機時不需要 |
 | `HARNESS2_JB_JUDGE_PYTHON` | `dependencies/job-bench-eval/.venv/bin/python` | 執行 JobBench 官方評審程式的 Python |
 
-JobBench 的評分使用官方的 `eval/judge.py`（放在 `dependencies/job-bench-eval/`，本 repo 不附），它需要 `openai`、`pandas`、`openpyxl`、`mammoth`、`pdfplumber`、`python-pptx`。目前只能由程式呼叫 `JobBenchAdapter.score()`，指令列尚未接上。
+JobBench 的評分使用官方的 `eval/judge.py`（放在 `dependencies/job-bench-eval/`，本 repo 不附）：
+
+- 必須套用上游的修補檔（`tests/fixtures/job-bench-eval/job-bench-eval-judge.diff`），否則會拒絕評分。
+- 評審用的 Python 需要 `openai`、`pandas`、`openpyxl`、`mammoth>=1.11.0`、`pdfplumber`、`python-pptx`；缺任何一個會拒絕評分，因為官方評審遇到缺套件時不報錯，會把錯誤訊息當成交付物打 0 分。
+- 評審模型讀取交付物時用的記憶體上限是 4 GiB，同時最多跑 2 個評審。
+- 沒有分數（`None`）和 0 分不同：評審失敗、環境不齊、任務根本沒跑起來都是沒有分數。
+
+目前只能由程式呼叫 `JobBenchAdapter.score()`，指令列尚未接上。
 
 ## 測試
 

@@ -23,14 +23,17 @@ command line does not offer `--bench jb` yet.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
+import io
 import json
 import logging
 import os
 import shutil
 import stat
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -86,12 +89,13 @@ def _open_in_run(run_dir: Path, parts: tuple[str, ...], flags: int) -> int:
         os.close(fd)
 
 
-def _deliverables(run_dir: Path) -> list[Path]:
+def _deliverables(run_dir: Path, *, strict: bool = False) -> list[Path]:
     """Non-empty regular files under work/deliverable/. Symlinks are never followed.
 
     The solver controls this tree: what cannot be examined is left out, the walk stops after
     DELIVERABLE_MAX_ENTRIES entries of any kind, and it goes DELIVERABLE_MAX_DEPTH directories
-    down at most (each is opened from the top).
+    down at most (each is opened from the top). With `strict`, an error that is not the
+    solver's doing (see `_SOLVER_ERRORS`) is raised, not taken to mean nothing is there.
     """
     run_dir = Path(run_dir)
     found: list[Path] = []
@@ -101,7 +105,9 @@ def _deliverables(run_dir: Path) -> list[Path]:
         parts = pending.pop()
         try:
             fd = _open_in_run(run_dir, parts, os.O_RDONLY | os.O_DIRECTORY)
-        except OSError:
+        except OSError as exc:
+            if strict and exc.errno not in _SOLVER_ERRORS:
+                raise
             continue
         try:
             # scandir yields entries as they are read, so a huge directory is not listed whole.
@@ -121,7 +127,9 @@ def _deliverables(run_dir: Path) -> list[Path]:
                         found.append(run_dir.joinpath(*parts, entry.name))
                     if seen >= DELIVERABLE_MAX_ENTRIES:
                         break
-        except OSError:
+        except OSError as exc:
+            if strict and exc.errno not in _SOLVER_ERRORS:
+                raise
             continue
         finally:
             os.close(fd)
@@ -158,27 +166,74 @@ def _read_deliverable(run_dir: Path, path: Path) -> str:
     return text
 
 
+# Errors that mean the solver left a file unreadable (counted as not delivered); any other,
+# such as running out of file descriptors, is ours and must not turn into a lower score.
+_SOLVER_ERRORS = {
+    errno.EACCES, errno.EPERM, errno.ENOENT, errno.ELOOP, errno.ENOTDIR, errno.ENXIO,
+    errno.EISDIR, errno.ENAMETOOLONG,
+}
+STAGE_MAX_FILES = 1000
+STAGE_MAX_BYTES = 300 * 1024 * 1024
+ZIP_MAX_BYTES = 500 * 1024 * 1024  # unpacked, for the Word, Excel and PowerPoint files
+SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
+
+
+def _too_big_when_unpacked(data: bytes) -> bool:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return sum(info.file_size for info in archive.infolist()) > ZIP_MAX_BYTES
+    except (zipfile.BadZipFile, OSError):
+        return False  # not an archive: the judge says so itself
+
+
 def _copy_deliverables(run_dir: Path, destination: Path) -> str:
     """Copy the deliverables into `destination`, following no link; return their digest.
 
-    A file over OFFICE_MAX_BYTES is replaced by a note saying so: cut short, an Office file
-    could not be opened at all.
+    The judge runs outside the sandbox on what the solver wrote, so nothing reaches it that
+    could make it use unbounded memory or read elsewhere: a file that is too big, or
+    unpacks to too much, is replaced by a note, and SQLite files by a bounded rendering.
+    A file the solver left unreadable counts as not delivered. Raises OSError for an
+    error of ours.
     """
     root = run_dir / "work" / "deliverable"
     digest = hashlib.sha256()
-    for path in _deliverables(run_dir)[:DELIVERABLE_MAX_FILES]:
+    # Names the solver hid come last, so that a flood of them cannot push the answer out.
+    paths = sorted(
+        _deliverables(run_dir, strict=True),
+        key=lambda p: (any(part.startswith(".") for part in p.relative_to(root).parts), p),
+    )
+    used = 0
+    for path in paths[:STAGE_MAX_FILES]:
         try:
             fd = _open_in_run(run_dir, path.relative_to(run_dir).parts, os.O_RDONLY | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     continue
                 data = stream.read(OFFICE_MAX_BYTES + 1)
-        except OSError:
-            continue
-        name = path.relative_to(root)
-        if len(data) > OFFICE_MAX_BYTES:
+        except OSError as exc:
+            if exc.errno in _SOLVER_ERRORS:
+                continue
+            raise
+        name = Path(_short_name(path.relative_to(root).as_posix()))
+        suffix = path.suffix.lower()
+        used += len(data)
+        if len(data) > OFFICE_MAX_BYTES or used > STAGE_MAX_BYTES:
+            reason = "over the size limit"
+        elif suffix in office_text.SUFFIXES and _too_big_when_unpacked(data):
+            reason = "unpacks to too much"
+        else:
+            reason = None
+        if reason:
             name = name.with_name(name.name[:100] + ".too-large.txt")
-            data = f"(file over {OFFICE_MAX_BYTES} bytes, not shown)".encode()
+            data = f"(file {reason}, not shown)".encode()
+        elif suffix in SQLITE_SUFFIXES:
+            holder = destination.parent / "sqlite"
+            holder.mkdir(exist_ok=True)
+            source = holder / "input.db"
+            source.write_bytes(data)
+            name = name.with_name(name.name + ".txt")
+            data = jb_judge.sqlite_text(source).encode("utf-8", "replace")
+            source.unlink()
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
@@ -424,28 +479,51 @@ class JobBenchAdapter:
         return "\n\n".join(f"### {name}\n{text}" for name, text in files.items())
 
     def score(self, run_dir: Path, task_id: str) -> dict | None:
-        """Judge one run. None means the judge failed, which is not a zero.
+        """Judge one run. None means there is no score, which is not a zero: the judge
+        failed, could not run, or the run never happened.
 
         The judge's report is kept under the runs directory and reused as long as the
-        deliverables, the rubrics and the judge model stay the same.
+        deliverables, the rubrics and the judge itself stay the same.
         """
         run_dir = Path(run_dir)
         rubrics = self._task_folder(task_id).parent / "RUBRICS.json"
         if not rubrics.is_file():
             log.warning("no rubrics for %s: %s", task_id, rubrics)
             return None
-        if not self.delivered(run_dir):
+        if not (run_dir / "work").is_dir() or (run_dir / "work").is_symlink():
+            return None  # nothing ran here, as when the launch itself failed
+        try:
+            delivered = bool(_deliverables(run_dir, strict=True))
+        except OSError as exc:
+            log.warning("could not look at the deliverables of %s: %s", run_dir, exc)
+            return None
+        if not delivered:
+            # A real zero, but only for a run that got as far as the solver.
+            try:
+                outcome = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not isinstance(outcome, dict) or outcome.get("status") == "launch_error":
+                return None
             return jb_judge.no_output_score(rubrics)
-        with tempfile.TemporaryDirectory(prefix="jb-judge-") as scratch:
+        reports = self._runs_root.resolve() / ".judge"
+        reports.mkdir(parents=True, exist_ok=True)
+        # Out of the reach of solvers, unlike the system's temporary directory.
+        with tempfile.TemporaryDirectory(prefix="work-", dir=reports) as scratch:
             output = Path(scratch).resolve() / "output"
             output.mkdir()
+            try:
+                copied = _copy_deliverables(run_dir, output)
+            except OSError as exc:
+                log.warning("could not read the deliverables of %s: %s", run_dir, exc)
+                return None
             inputs = hashlib.sha256()
-            for part in (_copy_deliverables(run_dir, output), jb_judge.model_id()):
+            for part in (copied, jb_judge.cache_part()):
                 inputs.update(part.encode() + b"\0")
             inputs.update(rubrics.read_bytes())
-            reports = self._runs_root.resolve() / ".judge" / run_dir.name
-            reports.mkdir(parents=True, exist_ok=True)
-            details = reports / f"{inputs.hexdigest()[:32]}.json"
+            folder = reports / run_dir.name
+            folder.mkdir(exist_ok=True)
+            details = folder / f"{inputs.hexdigest()[:32]}.json"
             # Several selections may have chosen this run: judge it once.
             with open(details.with_suffix(".owner"), "w", encoding="utf-8") as owner:
                 fcntl.flock(owner, fcntl.LOCK_EX)
