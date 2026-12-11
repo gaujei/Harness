@@ -75,19 +75,21 @@ class _Archive:
         end: Callable[[str], None],
         text: Callable[[str], None],
     ) -> None:
-        """Feed one XML part to the handlers. Element names come without their namespace."""
+        """Feed one XML part to the handlers. Element names come without their prefix."""
         info = self._members[name]
         # The other methods can need a great deal of memory to unpack; Office uses these two.
         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ValueError("unsupported compression")
-        parser = expat.ParserCreate(namespace_separator=" ")
+        # No namespace processing: it would copy the namespace's full name, which can be
+        # megabytes long, for every element that uses it.
+        parser = expat.ParserCreate()
 
         def refuse(*_args) -> None:
             raise ValueError("document type declaration")
 
         parser.StartDoctypeDeclHandler = refuse
-        parser.StartElementHandler = lambda tag, attrs: start(tag.rpartition(" ")[2], attrs)
-        parser.EndElementHandler = lambda tag: end(tag.rpartition(" ")[2])
+        parser.StartElementHandler = lambda tag, attrs: start(tag.rpartition(":")[2], attrs)
+        parser.EndElementHandler = lambda tag: end(tag.rpartition(":")[2])
         parser.CharacterDataHandler = text
         with self._zip.open(info) as stream:
             while chunk := stream.read(64 * 1024):
@@ -172,8 +174,11 @@ def _ordered_parts(
         if tag == element:
             if len(entries) >= MAX_PAGES:
                 raise ValueError("too many pages")
-            # The relationship id is the namespaced `id`; a plain `id` may sit beside it.
-            relation = next((v for k, v in attrs.items() if k.endswith(" id")), "")
+            # The relationship id is the prefixed `id` (usually `r:id`); a plain `id` may
+            # sit beside it.
+            relation = next(
+                (v for k, v in attrs.items() if k.endswith(":id") and k != "xmlns:id"), ""
+            )
             entries.append((attrs, relation))
 
     def relationship(tag: str, attrs: dict) -> None:

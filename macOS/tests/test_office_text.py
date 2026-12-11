@@ -229,6 +229,23 @@ def test_nested_shared_strings_are_joined_once():
     assert text.startswith("## Sheet: a\nA1: yyy")
 
 
+def test_a_long_namespace_name_is_not_copied_for_every_element():
+    xml = '<a xmlns="' + "u" * 1_000_000 + '">' + "<b/>" * 100_000 + "</a>"
+    started = time.monotonic()
+    assert extract(_zip({"word/document.xml": xml}), ".docx", 1000) == ("", False)
+    assert time.monotonic() - started < 3
+
+
+def test_other_namespace_prefixes_are_understood():
+    data = _zip(
+        {
+            "word/document.xml": '<x:document xmlns:x="urn:w"><x:p><x:t>hello</x:t></x:p>'
+            "</x:document>"
+        }
+    )
+    assert extract(data, ".docx", 1000) == ("hello\n", False)
+
+
 def test_deliverables_show_office_text_and_describe_what_cannot_be_read(tmp_path, monkeypatch):
     folder = tmp_path / "work" / "deliverable"
     folder.mkdir(parents=True)
