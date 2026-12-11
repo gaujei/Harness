@@ -35,6 +35,8 @@ JobBench runner modes (deliverables go to deliverable/):
     jb_swap_root      – try to replace its working directory with a link to FAKE_OC_TARGET.
     jb_tamper         – write a deliverable, then try to forge the files in the parent dir.
     jb_background     – leave a child that writes deliverable/late.txt after one second.
+    jb_detach         – leave a process in its own session, which starts another one; both
+                        write their pids to pid.* and keep appending to the deliverable.
     jb_reach          – write a deliverable, then report which files in FAKE_OC_FILES it can
                         read and which ports in FAKE_OC_PORTS it can connect to.
 """
@@ -85,7 +87,26 @@ def _write_deliverable(cwd: str) -> None:
 
 
 def _jb(mode: str, cwd: str) -> None:
-    if mode == "jb_ok":
+    if mode == "jb_detach":
+        _write_deliverable(cwd)
+        child = (
+            "import os,subprocess,sys,time\n"
+            "open('pid.%d' % os.getpid(), 'w').close()\n"
+            "if len(sys.argv) > 1:\n"
+            "    subprocess.Popen([sys.executable, '-I', '-c', sys.argv[1]], start_new_session=True)\n"
+            "while True:\n"
+            "    time.sleep(0.05)\n"
+            "    open('deliverable/late.txt', 'a').write('x')\n"
+        )
+        quiet = subprocess.DEVNULL
+        subprocess.Popen(
+            [sys.executable, "-I", "-c", child, child],
+            stdin=quiet, stdout=quiet, stderr=quiet, start_new_session=True,
+        )
+        while len([n for n in os.listdir(cwd) if n.startswith("pid.")]) < 2:
+            time.sleep(0.05)
+        _emit("done")
+    elif mode == "jb_ok":
         record = {
             "argv": sys.argv,
             "cwd": cwd,

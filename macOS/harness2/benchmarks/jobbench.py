@@ -36,9 +36,10 @@ from typing import Any, Mapping
 
 from .. import config
 from ..core import runmark
-from ..core.spec import BenchPrompts, BenchSpec, resolve_channel_model
+from ..core.spec import BenchPrompts, BenchSpec, ChannelSpec, resolve_channel_model
 from ..substrate.base import Install, Launcher, RunRequest
 from ..substrate.opencode import OpencodeSubstrate, render_events
+from . import office_text
 from .jb_prompts import jobbench_prompts
 from .tasks import discover_jb
 
@@ -47,6 +48,7 @@ log = logging.getLogger(__name__)
 TRAJECTORY_MAX_CHARS = 200_000
 DELIVERABLE_MAX_FILES = 200
 DELIVERABLE_MAX_BYTES = 200_000
+OFFICE_MAX_BYTES = 20 * 1024 * 1024  # an Office file must be read whole to be unpacked
 DELIVERABLE_MAX_ENTRIES = 10_000
 # Core turns a deliverable name into a file name, which the file system limits to 255 bytes.
 DELIVERABLE_MAX_NAME = 200
@@ -112,9 +114,18 @@ def _read_deliverable(path: Path) -> str:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 return "(unreadable file: not a regular file)"
-            data = stream.read(DELIVERABLE_MAX_BYTES + 1)
+            office = path.suffix.lower() in office_text.SUFFIXES
+            data = stream.read((OFFICE_MAX_BYTES if office else DELIVERABLE_MAX_BYTES) + 1)
     except OSError as exc:
         return f"(unreadable file: {exc.strerror})"
+    if office:
+        if len(data) > OFFICE_MAX_BYTES:
+            return f"(file too large to read, {info.st_size} bytes)"
+        try:
+            text, truncated = office_text.office_text(data, path.suffix, DELIVERABLE_MAX_BYTES)
+        except ValueError:
+            return f"(unreadable {path.suffix.lower()} file, {info.st_size} bytes)"
+        return text + ("\n(truncated)" if truncated else "")
     if b"\0" in data:
         return f"(binary file, {info.st_size} bytes)"
     text = data[:DELIVERABLE_MAX_BYTES].decode("utf-8", errors="replace")
@@ -151,9 +162,11 @@ def _owned(lock: Path, run_id: str):
 
 def make_spec(runs_root: Path) -> BenchSpec:
     """The upstream JobBench cell on OpenCode, with a local model for proposer and selector."""
-    model = config.IMPROVER_MODEL
+    # The solver takes `lmstudio/<id>`; the proposer takes the bare LM Studio id, which need
+    # not contain a slash, and adds that prefix itself.
+    model = config.IMPROVER_MODEL.removeprefix("lmstudio/")
     channel = (
-        resolve_channel_model("opencode", model, effort="high")
+        ChannelSpec("opencode", model, effort="high")
         if model
         else resolve_channel_model(None, None, effort="high")
     )
@@ -344,7 +357,8 @@ class JobBenchAdapter:
         return render_events(stream, obs_trunc=obs_trunc, max_chars=TRAJECTORY_MAX_CHARS)
 
     def deliverable_files(self, run_dir: Path) -> dict[str, str]:
-        """Relative name -> text. Binary files (including Office files) are only described."""
+        """Relative name -> text. Word, Excel and PowerPoint files are converted; other binary
+        files are only described."""
         root = Path(run_dir) / "work" / "deliverable"
         out = {}
         for path in _deliverables(run_dir)[:DELIVERABLE_MAX_FILES]:

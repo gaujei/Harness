@@ -164,11 +164,11 @@ def test_jobbench_never_follows_links_in_artifacts(adapter, tmp_path):
 def test_jobbench_binary_and_large_files(adapter, tmp_path):
     root = tmp_path / "work" / "deliverable"
     root.mkdir(parents=True)
-    (root / "a.xlsx").write_bytes(b"PK\0\0data")
+    (root / "a.bin").write_bytes(b"PK\0\0data")  # Office files: see test_office_text.py
     (root / "b.txt").write_text("x" * 300_000, encoding="utf-8")
     (root / "empty").touch()
     files = adapter.deliverable_files(tmp_path)
-    assert files["a.xlsx"] == "(binary file, 8 bytes)"
+    assert files["a.bin"] == "(binary file, 8 bytes)"
     assert files["b.txt"].endswith("(truncated; 300000 bytes in total)")
     assert "empty" not in files
 

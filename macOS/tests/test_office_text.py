@@ -1,0 +1,149 @@
+# Copyright 2026 Harness² macOS Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Text from Office deliverables, including hostile ones."""
+
+import io
+import zipfile
+
+import pytest
+
+from harness2.benchmarks import jobbench, office_text
+from harness2.benchmarks.office_text import office_text as extract
+
+W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+S = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+A = (
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+)
+
+
+def _zip(parts: dict, compression=zipfile.ZIP_DEFLATED) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression) as archive:
+        for name, body in parts.items():
+            archive.writestr(name, body)
+    return buffer.getvalue()
+
+
+def _docx(body: str) -> bytes:
+    return _zip({"word/document.xml": f"<w:document {W}><w:body>{body}</w:body></w:document>"})
+
+
+def _xlsx() -> bytes:
+    rels = "".join(
+        f'<Relationship Id="rId{i}" Target="{target}"/>'
+        for i, target in ((1, "worksheets/sheet1.xml"), (2, "/xl/worksheets/sheet2.xml"))
+    )
+    return _zip(
+        {
+            "xl/workbook.xml": f"<workbook {S} {R}><sheets>"
+            '<sheet name="Totals" r:id="rId1"/><sheet name="Notes" r:id="rId2"/>'
+            "</sheets></workbook>",
+            "xl/_rels/workbook.xml.rels": f"<Relationships>{rels}</Relationships>",
+            "xl/sharedStrings.xml": f"<sst {S}><si><t>Revenue</t></si>"
+            "<si><r><t>Net </t></r><r><t>income</t></r></si></sst>",
+            "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData>"
+            '<row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>42</v></c></row>'
+            '<row><c r="A2" t="s"><v>1</v></c><c r="B2"><f>B1*2</f><v>84</v></c></row>'
+            '<row><c r="A3"/></row></sheetData></worksheet>',
+            "xl/worksheets/sheet2.xml": f"<worksheet {S}><sheetData><row>"
+            '<c r="A1" t="inlineStr"><is><t>checked</t></is></c></row></sheetData></worksheet>',
+        }
+    )
+
+
+def test_word_paragraphs_and_tables():
+    body = (
+        "<w:p><w:r><w:t>Quarterly </w:t></w:r><w:r><w:t>report</w:t></w:r></w:p>"
+        "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>North</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+    )
+    assert extract(_docx(body), ".docx", 1000) == ("Quarterly report\nNorth\n\t", False)
+
+
+def test_excel_values_formulas_and_sheet_names():
+    text, truncated = extract(_xlsx(), ".xlsx", 1000)
+    assert text == (
+        "## Sheet: Totals\nA1: Revenue\tB1: 42\nA2: Net income\tB2: 84 (=B1*2)\n"
+        "## Sheet: Notes\nA1: checked\n"
+    )
+    assert not truncated
+
+
+def test_powerpoint_slides_in_number_order():
+    def slide(text):
+        return f"<p:sld {A}><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:sld>"
+
+    data = _zip({f"ppt/slides/slide{n}.xml": slide(f"page {n}") for n in (10, 2, 1)})
+    assert extract(data, ".pptx", 1000)[0] == (
+        "## Slide 1\npage 1\n## Slide 2\npage 2\n## Slide 3\npage 10\n"
+    )
+
+
+def test_output_stops_at_the_limit():
+    data = _docx("<w:p><w:r><w:t>" + "x" * 5000 + "</w:t></w:r></w:p>")
+    text, truncated = extract(data, ".docx", 100)
+    assert (len(text), truncated) == (100, True)
+
+
+def test_a_small_file_that_unpacks_huge_is_refused(monkeypatch):
+    monkeypatch.setattr(office_text, "MAX_XML_BYTES", 100_000)
+    data = _docx("<w:r/>" * 100_000)  # produces no text, so the output limit never stops it
+    assert len(data) < 10_000
+    with pytest.raises(ValueError, match="too large"):
+        extract(data, ".docx", 1000)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_entity_declarations_are_refused(encoding):
+    xml = (
+        f'<?xml version="1.0" encoding="{encoding}"?>'
+        '<!DOCTYPE d [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+        f"<w:document {W}><w:t>&b;</w:t></w:document>"
+    )
+    with pytest.raises(ValueError, match="document type"):
+        extract(_zip({"word/document.xml": xml.encode(encoding)}), ".docx", 1000)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"not a zip",
+        _zip({"other.xml": "<a/>"}),
+        _zip({"word/document.xml": "<unclosed>"}),
+        _zip({"word/document.xml": "<a/>"}, zipfile.ZIP_BZIP2),
+        _docx("<w:p/>")[:60],
+    ],
+    ids=["not-zip", "wrong-parts", "bad-xml", "bzip2", "cut-off"],
+)
+def test_broken_files_raise_value_error(data):
+    with pytest.raises(ValueError):
+        extract(data, ".docx", 1000)
+
+
+def test_deliverables_show_office_text_and_describe_what_cannot_be_read(tmp_path, monkeypatch):
+    folder = tmp_path / "work" / "deliverable"
+    folder.mkdir(parents=True)
+    (folder / "book.XLSX").write_bytes(_xlsx())
+    (folder / "broken.docx").write_bytes(b"nonsense")
+    (folder / "scan.pdf").write_bytes(b"%PDF\0\0")
+    adapter = jobbench.JobBenchAdapter(tmp_path, runs_root=tmp_path / "runs")
+    files = adapter.deliverable_files(tmp_path)
+    assert "B2: 84 (=B1*2)" in files["book.XLSX"]
+    assert files["broken.docx"] == "(unreadable .docx file, 8 bytes)"
+    assert files["scan.pdf"] == "(binary file, 6 bytes)"
+    monkeypatch.setattr(jobbench, "OFFICE_MAX_BYTES", 100)
+    assert adapter.deliverable_files(tmp_path)["book.XLSX"].startswith("(file too large")

@@ -29,21 +29,29 @@ access is denied for them. Rollouts that must execute code are not proposer sess
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import pwd
+import signal
+import subprocess
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
 SCHEMA_URL = "https://opencode.ai/config.json"
 
 
-def permission_block(cwd: Path | str) -> dict:
-    """The OpenCode `permission` block that confines a session to `cwd`."""
+def permission_block(cwd: Path | str, *, shell: bool = False) -> dict:
+    """The OpenCode `permission` block that confines a session to `cwd`.
+
+    `shell` allows shell commands. They are not bound by the rest of this block, so pass it
+    only for a session that runs inside `solver_profile`, which is what then confines it.
+    """
     root = str(Path(cwd).resolve())
     return {
         "edit": "allow",
-        "bash": "deny",
+        "bash": "allow" if shell else "deny",
         # Web access is a read of the outside world: deny it too (not the write boundary).
         "webfetch": "deny",
         "websearch": "deny",
@@ -237,3 +245,71 @@ def wrap_solver(
         work, local_ports=local_ports, serve_ports=serve_ports, private=private
     )
     return _sandboxed(argv, profile), os_env(env, work)
+
+
+# ---------------------------------------------------------------------------
+# Cleaning up after a solver.
+#
+# Killing the solver's process group is not enough: a process can start its own session and
+# outlive the run, still able to change the work directory while it is being read. Every
+# descendant keeps the sandbox, though, and cannot leave it or apply another, so the kernel can
+# tell which processes belong to a run: sandboxed, allowed to write inside its work directory,
+# not allowed to write just outside it. (Another run's processes fail the second test,
+# unconfined ones the third.)
+# ---------------------------------------------------------------------------
+
+_FILTER_PATH = 1
+
+
+def _confined_to(pid: int, inside: bytes, outside: bytes) -> bool:
+    """Whether `pid` is sandboxed so that it may write `inside` but not `outside`.
+
+    Both paths must exist: the check reports "denied" for a path that does not.
+    """
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    quiet = ctypes.c_int.in_dll(lib, "SANDBOX_CHECK_NO_REPORT").value
+    check = lib.sandbox_check
+    # Only the fixed parameters: ctypes then passes the path as a variadic argument.
+    check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    check.restype = ctypes.c_int
+
+    def allowed(path: bytes) -> bool:
+        return check(pid, b"file-write-data", _FILTER_PATH | quiet, ctypes.c_char_p(path)) == 0
+
+    return check(pid, None, quiet) == 1 and allowed(inside) and not allowed(outside)
+
+
+def _own_pids() -> list[int]:
+    listing = subprocess.run(
+        ["/bin/ps", "-x", "-o", "pid="], capture_output=True, text=True, check=True
+    )
+    return [int(p) for p in listing.stdout.split() if int(p) != os.getpid()]
+
+
+def kill_leftovers(work: Path | str, *, timeout: float = 10.0) -> int:
+    """Kill every process still running in the sandbox of `work`; return how many.
+
+    `work` must be a directory given to `solver_profile`, and its parent must not be writable
+    from inside. They are stopped first, so that none can start another while the rest are
+    being found. Raises RuntimeError if some are still there after `timeout`.
+    """
+    inside = Path(work).resolve()
+    paths = os.fsencode(inside), os.fsencode(inside.parent)
+    killed: set[int] = set()
+    deadline = time.monotonic() + timeout
+    while True:
+        found = [p for p in _own_pids() if _confined_to(p, *paths)]
+        if not found:
+            return len(killed)
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"processes of the run in {inside} could not be stopped: {found}")
+        for sig in (signal.SIGSTOP, signal.SIGKILL):
+            for pid in found:
+                try:
+                    os.kill(pid, sig)
+                    killed.add(pid)
+                except ProcessLookupError:
+                    pass
+            if sig == signal.SIGSTOP:  # catch what was started before the stop took effect
+                found = [p for p in _own_pids() if _confined_to(p, *paths)]
+        time.sleep(0.05)

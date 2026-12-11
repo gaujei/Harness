@@ -83,6 +83,22 @@ def test_adapter_has_what_core_reads(adapter):
     assert missing == ["score"]
 
 
+@pytest.mark.parametrize(
+    "configured,served",
+    [
+        ("lmstudio/qwen3.8-27b", "qwen3.8-27b"),
+        ("lmstudio/org/model@8bit", "org/model@8bit"),
+        ("qwen3.8-27b", "qwen3.8-27b"),
+    ],
+)
+def test_proposer_gets_the_id_lm_studio_serves(monkeypatch, tmp_path, configured, served):
+    monkeypatch.setattr(config, "IMPROVER_MODEL", configured)
+    spec = JobBenchAdapter(tmp_path, runs_root=tmp_path / "runs").spec
+    for channel in spec.channels.values():
+        assert channel.model == served
+        assert Proposer(channel)._model_arg() == f"lmstudio/{served}"
+
+
 @pytest.mark.parametrize("mode", ["agg", "seq"])
 def test_core_sweep_runs_a_jobbench_task_to_a_selection(adapter, tmp_path, mode):
     prop = ScriptedProposer(adapter.spec.channels["proposer"])
