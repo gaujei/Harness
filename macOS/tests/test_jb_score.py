@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import resource
 import sqlite3
 import sys
 import threading
@@ -390,3 +391,72 @@ def _fake_run(details):
         "rubrics": [{"result": {"criteria_count": 2, "criteria_passed": 2}}],
     }))
     return True
+
+
+def _wide_bomb(path, columns=1900, rows=3):
+    """A small file whose every row, read whole, is columns x 900 KB."""
+    con = sqlite3.connect(path)
+    cells = ", ".join(f"c{n} BLOB GENERATED ALWAYS AS (zeroblob(900000)) VIRTUAL" for n in range(columns))
+    con.execute(f"CREATE TABLE t (a INTEGER, {cells})")
+    con.executemany("INSERT INTO t (a) VALUES (?)", [(n,) for n in range(rows)])
+    con.commit()
+    con.close()
+
+
+def test_a_database_with_huge_rows_does_not_swell_the_host(tmp_path):
+    path = tmp_path / "wide.db"
+    _wide_bomb(path, columns=95, rows=20)  # as wide as the renderer allows
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes, on macOS
+    start = time.monotonic()
+    text = jb_judge.sqlite_text(path)
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 300 * 1024 * 1024
+    assert time.monotonic() - start < 30
+    assert len(text) < 250_000 and "CREATE TABLE t" in text and "total_rows: 20" in text
+
+
+def test_a_table_wider_than_the_renderer_allows_is_refused_cheaply(tmp_path):
+    path = tmp_path / "wider.db"
+    _wide_bomb(path, columns=1900)
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    start = time.monotonic()
+    text = jb_judge.sqlite_text(path)
+    assert time.monotonic() - start < 10
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 300 * 1024 * 1024
+    assert "too many columns" in text and len(text) < 1000
+
+
+def test_rendering_that_grows_too_large_is_stopped(tmp_path, monkeypatch):
+    path = tmp_path / "any.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(jb_judge, "_RENDER", "import time\ntime.sleep(30)")
+    monkeypatch.setattr(jb_judge, "RENDER_MAX_RSS", 1)
+    start = time.monotonic()
+    assert "too large or not readable" in jb_judge.sqlite_text(path)
+    assert time.monotonic() - start < 10
+
+
+def test_a_wide_database_is_rendered_in_little_memory(tmp_path, monkeypatch):
+    path = tmp_path / "wide.db"
+    _wide_bomb(path, columns=95, rows=300)
+    peaks = []
+    real = jb_judge._rss
+    monkeypatch.setattr(jb_judge, "_rss", lambda pid: peaks.append(real(pid)) or peaks[-1])
+    assert "CREATE TABLE t" in jb_judge.sqlite_text(path)
+    assert max(peaks, default=0) < 200 * 1024 * 1024
+
+
+def test_ordinary_database_is_shown_as_rows(tmp_path):
+    path = tmp_path / "plain.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE people (name TEXT, age INTEGER)")
+    con.execute("INSERT INTO people VALUES ('Ada', 36), ('Bo', NULL)")
+    con.commit()
+    con.close()
+    text = jb_judge.sqlite_text(path)
+    assert "name,age" in text and "Ada,36" in text and "Bo," in text and "total_rows: 2" in text
+
+
+def test_rendering_and_judging_share_the_two_places(repo, adapter, run_dir, tmp_path):
+    _wide_bomb(run_dir / "work" / "deliverable" / "wide.db", columns=300)
+    assert adapter.score(run_dir, TASK) is not None
+    assert "wide.db.txt" in calls(repo)[0]["files"]

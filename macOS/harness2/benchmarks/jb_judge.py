@@ -31,8 +31,8 @@ import hashlib
 import json
 import logging
 import os
-import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -171,11 +171,41 @@ def _rss(pid: int) -> int:
         return 0
 
 
+def _supervise(argv, *, env, cwd, max_rss: int, timeout: float, label: str):
+    """Run argv, stopping it past `max_rss` bytes resident or `timeout` seconds. Returns
+    (returncode, stdout, stderr), or None if it was stopped or could not start. At most two
+    such programs run at once, the judges and the SQLite renderings together."""
+    with _slots:
+        try:
+            proc = subprocess.Popen(
+                argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+            )
+        except OSError as exc:
+            log.warning("%s did not start: %s", label, exc)
+            return None
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.25)
+                return proc.returncode, out, err
+            except subprocess.TimeoutExpired:
+                reason = None
+                if time.monotonic() > deadline:
+                    reason = "took too long"
+                elif _rss(proc.pid) > max_rss:
+                    reason = f"used more than {max_rss >> 20} MiB"
+                if reason:
+                    proc.kill()
+                    proc.communicate()
+                    log.warning("%s stopped: it %s", label, reason)
+                    return None
+
+
 def run(output_dir: Path, rubrics: Path, details: Path, label: str) -> bool:
     """Run the judge on `output_dir`, which writes `details`. False if it did not finish.
 
-    At most two judges run at once, and one is stopped if it grows past MAX_RSS_BYTES: its
-    input is written by the solver.
+    It is stopped if it grows past MAX_RSS_BYTES: its input is written by the solver.
     """
     argv = [
         str(config.jb_judge_python()), "-I", str(_judge_program()),
@@ -195,35 +225,60 @@ def run(output_dir: Path, rubrics: Path, details: Path, label: str) -> bool:
         "JUDGE_API_KEY": _api_key(),
         "JUDGE_REASONING_EFFORT": config.JB_JUDGE_REASONING_EFFORT,
     }
-    with _slots:
-        try:
-            proc = subprocess.Popen(
-                argv, env=env, cwd=output_dir, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
-            )
-        except OSError as exc:
-            log.warning("judge did not start for %s: %s", label, exc)
-            return False
-        deadline = time.monotonic() + TIMEOUT
-        while True:
-            try:
-                _, err = proc.communicate(timeout=0.5)
-                break
-            except subprocess.TimeoutExpired:
-                reason = None
-                if time.monotonic() > deadline:
-                    reason = "took too long"
-                elif _rss(proc.pid) > MAX_RSS_BYTES:
-                    reason = f"used more than {MAX_RSS_BYTES >> 20} MiB"
-                if reason:
-                    proc.kill()
-                    proc.communicate()
-                    log.warning("judge stopped for %s: it %s", label, reason)
-                    return False
-    if proc.returncode != 0:
-        log.warning("judge exited %d for %s: %s", proc.returncode, label, err[-300:])
+    done = _supervise(
+        argv, env=env, cwd=output_dir, max_rss=MAX_RSS_BYTES, timeout=TIMEOUT,
+        label=f"judge for {label}",
+    )
+    if done is None:
+        return False
+    if done[0] != 0:
+        log.warning("judge exited %d for %s: %s", done[0], label, done[2][-300:])
         return False
     return True
+
+
+# Runs in a program of its own, because the file is the solver's: a few KB can unpack to
+# gigabytes. The row is cut to a few characters per column inside SQLite, and the columns,
+# value size, running time and output are capped.
+_RENDER = r"""
+import sqlite3, sys, time
+path, max_chars = sys.argv[1], int(sys.argv[2])
+parts, size = ["=== Schema ==="], 0
+con = sqlite3.connect("file:" + path + "?mode=ro&immutable=1", uri=True)
+deadline = time.monotonic() + 20
+con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1_000_000)
+con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 100)
+con.set_progress_handler(lambda: int(time.monotonic() > deadline), 100_000)
+try:
+    parts += [r[0] for r in con.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")]
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    for table in tables[:100]:
+        quoted = '"' + table.replace('"', '""') + '"'
+        parts.append("\n=== Table: " + table + " ===")
+        try:
+            names = [r[1] for r in con.execute("PRAGMA table_info(" + quoted + ")")][:100]
+            cut = ", ".join(
+                'substr(CAST("' + n.replace('"', '""') + '" AS TEXT), 1, 200)' for n in names
+            ) or "1"
+            total = con.execute("SELECT COUNT(*) FROM " + quoted).fetchone()[0]
+            parts.append("-- total_rows: " + str(total) + "; shown at most 500")
+            parts.append(",".join(names))
+            for row in con.execute("SELECT " + cut + " FROM " + quoted + " LIMIT 500"):
+                line = ",".join("" if v is None else str(v) for v in row)
+                size += len(line)
+                parts.append(line)
+                if size > max_chars:
+                    break
+        except sqlite3.Error as exc:
+            parts.append("[ERROR reading table " + table + ": " + str(exc)[:200] + "]")
+        if size > max_chars:
+            parts.append("... [truncated]")
+            break
+except sqlite3.Error as exc:
+    parts.append("[ERROR: " + str(exc)[:200] + "]")
+sys.stdout.write("\n".join(parts)[: max_chars + 10_000])
+"""
+RENDER_MAX_RSS = 1 << 30
 
 
 def sqlite_text(path: Path, *, max_chars: int = 200_000) -> str:
@@ -232,42 +287,14 @@ def sqlite_text(path: Path, *, max_chars: int = 200_000) -> str:
     The judge prints every value of every table row in full, so a small file whose values
     expand when read would give it a prompt of any size.
     """
-    parts = ["=== Schema ==="]
-    size = 0
-    try:
-        con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
-    except sqlite3.Error as exc:
-        return f"[ERROR: not a readable SQLite file: {exc}]"
-    deadline = time.monotonic() + 20
-    try:
-        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1_000_000)
-        con.set_progress_handler(lambda: int(time.monotonic() > deadline), 100_000)
-        parts += [row[0] for row in con.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")]
-        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        for table in tables[:100]:
-            quoted = '"' + table.replace('"', '""') + '"'
-            parts.append(f"\n=== Table: {table} ===")
-            try:
-                total = con.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
-                cursor = con.execute(f"SELECT * FROM {quoted} LIMIT 500")
-                parts.append(f"-- total_rows: {total}; shown at most 500")
-                parts.append(",".join(d[0] for d in cursor.description))
-                for row in cursor:
-                    line = ",".join("" if v is None else str(v)[:200] for v in row)
-                    size += len(line)
-                    parts.append(line)
-                    if size > max_chars:
-                        break
-            except sqlite3.Error as exc:
-                parts.append(f"[ERROR reading table {table}: {exc}]")
-            if size > max_chars:
-                parts.append("... [truncated]")
-                break
-    except sqlite3.Error as exc:
-        parts.append(f"[ERROR: {exc}]")
-    finally:
-        con.close()
-    return "\n".join(parts)[: max_chars + 10_000]
+    done = _supervise(
+        [sys.executable, "-I", "-c", _RENDER, str(path), str(max_chars)],
+        env={"PATH": os.environ.get("PATH", os.defpath)}, cwd=path.parent,
+        max_rss=RENDER_MAX_RSS, timeout=60, label=f"rendering of {path.name}",
+    )
+    if done is None or done[0] != 0:
+        return "[ERROR: this SQLite file is too large or not readable to be shown]"
+    return done[1]
 
 
 def _judge_failed(got: dict) -> bool:
