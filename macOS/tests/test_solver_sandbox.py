@@ -111,7 +111,11 @@ def test_solver_cannot_read_preferences(tmp_path):
 def test_profile_denies_every_service_lookup(tmp_path):
     profile = sandbox.solver_profile(tmp_path)
     assert "(deny mach-lookup)\n" in profile
-    assert "(allow mach-lookup" not in profile
+    # The one exception is the run's own mark, a name no service has.
+    allowed = [line for line in profile.splitlines() if line.startswith("(allow mach-lookup")]
+    assert allowed == [f'(allow mach-lookup (global-name "{sandbox._run_mark(tmp_path)}"))']
+    assert sandbox._run_mark(tmp_path).startswith("harness2.run.")
+    assert sandbox._run_mark(tmp_path) != sandbox._run_mark(tmp_path / "other")
 
 
 @pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")

@@ -227,6 +227,15 @@ def test_processes_that_leave_the_group_are_killed_too(rollout, tmp_path):
     other.mkdir(parents=True)
     argv, env = sandbox.wrap_solver(["/bin/sleep", "60"], other)
     bystanders.append(subprocess.Popen(argv, env=env, cwd=other))
+    # Some other sandboxed program that was given this run's work directory, and one that may
+    # look up any service: neither carries the run's mark alone.
+    ours = tmp_path / "run" / "work"
+    for profile in (
+        sandbox.os_profile(ours) + "(deny mach-lookup)\n",
+        sandbox.os_profile(ours),
+    ):
+        argv = [sandbox.SANDBOX_EXEC, "-p", profile, "/bin/sleep", "60"]
+        bystanders.append(subprocess.Popen(argv, cwd=tmp_path))
     try:
         result = rollout("jb_detach")
         assert result["status"] == "success"

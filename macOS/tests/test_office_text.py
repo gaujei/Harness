@@ -15,6 +15,7 @@
 """Text from Office deliverables, including hostile ones."""
 
 import io
+import time
 import zipfile
 
 import pytest
@@ -83,14 +84,76 @@ def test_excel_values_formulas_and_sheet_names():
     assert not truncated
 
 
-def test_powerpoint_slides_in_number_order():
-    def slide(text):
-        return f"<p:sld {A}><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:sld>"
-
-    data = _zip({f"ppt/slides/slide{n}.xml": slide(f"page {n}") for n in (10, 2, 1)})
-    assert extract(data, ".pptx", 1000)[0] == (
-        "## Slide 1\npage 1\n## Slide 2\npage 2\n## Slide 3\npage 10\n"
+def _pptx(order) -> bytes:
+    """A presentation showing slide1.xml, slide2.xml, ... in `order`."""
+    ids = "".join(f'<p:sldId id="{255 + n}" r:id="rId{n}"/>' for n in order)
+    rels = "".join(f'<Relationship Id="rId{n}" Target="slides/slide{n}.xml"/>' for n in order)
+    parts = {
+        f"ppt/slides/slide{n}.xml": f"<p:sld {A}><a:p><a:r><a:t>file {n}</a:t></a:r></a:p></p:sld>"
+        for n in order
+    }
+    return _zip(
+        {
+            "ppt/presentation.xml": f"<p:presentation {A} {R}><p:sldIdLst>{ids}</p:sldIdLst>"
+            "</p:presentation>",
+            "ppt/_rels/presentation.xml.rels": f"<Relationships>{rels}</Relationships>",
+            **parts,
+        }
     )
+
+
+def test_powerpoint_slides_in_the_order_the_presentation_gives():
+    assert extract(_pptx((3, 1, 2)), ".pptx", 1000)[0] == (
+        "## Slide 1\nfile 3\n## Slide 2\nfile 1\n## Slide 3\nfile 2\n"
+    )
+
+
+def _workbook(sheets: str, rels: str, parts: dict) -> bytes:
+    return _zip(
+        {
+            "xl/workbook.xml": f"<workbook {S} {R}><sheets>{sheets}</sheets></workbook>",
+            "xl/_rels/workbook.xml.rels": f"<Relationships>{rels}</Relationships>",
+            **parts,
+        }
+    )
+
+
+def test_too_many_sheets_are_refused_quickly():
+    sheets = '<sheet name="s" r:id="rId1"/>' * 50_000
+    padding = {f"x{i}": "" for i in range(20_000)}  # each sheet used to scan all of these
+    data = _workbook(sheets, "", padding)
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="too many"):
+        extract(data, ".xlsx", 1000)
+    assert time.monotonic() - started < 5
+
+
+def test_a_sheet_listed_twice_is_read_once():
+    sheet = f'<worksheet {S}><sheetData><row><c r="A1"><v>7</v></c></row></sheetData></worksheet>'
+    data = _workbook(
+        '<sheet name="a" r:id="rId1"/><sheet name="b" r:id="rId1"/>',
+        '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>',
+        {"xl/worksheets/sheet1.xml": sheet},
+    )
+    assert extract(data, ".xlsx", 1000)[0] == "## Sheet: a\nA1: 7\n"
+
+
+@pytest.mark.parametrize("kind", ["v", "f"])
+def test_a_cell_sent_one_character_at_a_time_is_read_quickly(kind):
+    body = "&#49;" * 1_000_000  # each reference reaches the parser's handler on its own
+    sheet = (
+        f'<worksheet {S}><sheetData><row><c r="A1" t="s"><{kind}>{body}</{kind}></c></row>'
+        "</sheetData></worksheet>"
+    )
+    data = _workbook(
+        '<sheet name="a" r:id="rId1"/>',
+        '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>',
+        {"xl/worksheets/sheet1.xml": sheet},
+    )
+    started = time.monotonic()
+    text, truncated = extract(data, ".xlsx", 1000)
+    assert time.monotonic() - started < 5
+    assert (len(text), truncated) == (1000, True)
 
 
 def test_output_stops_at_the_limit():

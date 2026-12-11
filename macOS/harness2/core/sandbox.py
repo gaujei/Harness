@@ -30,6 +30,7 @@ access is denied for them. Rollouts that must execute code are not proposer sess
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import pwd
@@ -174,6 +175,12 @@ def private_roots() -> list[Path]:
     return [*dict.fromkeys(p.resolve() for p in homes), Path("/Users"), Path("/Volumes")]
 
 
+def _run_mark(work: Path | str) -> str:
+    """A service name that only the sandbox of `work` may look up."""
+    digest = hashlib.sha256(os.fsencode(Path(work).resolve())).hexdigest()
+    return f"harness2.run.{digest[:32]}"
+
+
 def solver_profile(
     work: Path | str,
     *,
@@ -214,6 +221,9 @@ def solver_profile(
         "(deny job-creation)",
         "(deny user-preference-read)",
         "(deny mach-lookup)",
+        # No service has this name, so this grants nothing. It is how `kill_leftovers`
+        # recognises the processes of this run.
+        f"(allow mach-lookup (global-name {_quote(_run_mark(work))}))",
         "(deny signal)",
         "(allow signal (target same-sandbox))",
         "(deny process-info*)",
@@ -253,30 +263,28 @@ def wrap_solver(
 # Killing the solver's process group is not enough: a process can start its own session and
 # outlive the run, still able to change the work directory while it is being read. Every
 # descendant keeps the sandbox, though, and cannot leave it or apply another, so the kernel can
-# tell which processes belong to a run: sandboxed, allowed to write inside its work directory,
-# not allowed to write just outside it. (Another run's processes fail the second test,
-# unconfined ones the third.)
+# tell which processes belong to a run: the sandboxed ones that may look up the run's own
+# service name (see `_run_mark`) but not other names. What a process may write says too little:
+# another sandboxed program can have been given the same directory.
 # ---------------------------------------------------------------------------
 
-_FILTER_PATH = 1
+_FILTER_GLOBAL_NAME = 2
 
 
-def _confined_to(pid: int, inside: bytes, outside: bytes) -> bool:
-    """Whether `pid` is sandboxed so that it may write `inside` but not `outside`.
-
-    Both paths must exist: the check reports "denied" for a path that does not.
-    """
+def _in_run(pid: int, mark: str) -> bool:
+    """Whether `pid` runs under the solver profile that carries `mark`."""
     lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
     quiet = ctypes.c_int.in_dll(lib, "SANDBOX_CHECK_NO_REPORT").value
     check = lib.sandbox_check
-    # Only the fixed parameters: ctypes then passes the path as a variadic argument.
+    # Only the fixed parameters: ctypes then passes the name as a variadic argument.
     check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
     check.restype = ctypes.c_int
 
-    def allowed(path: bytes) -> bool:
-        return check(pid, b"file-write-data", _FILTER_PATH | quiet, ctypes.c_char_p(path)) == 0
+    def may_look_up(name: str) -> bool:
+        kind = _FILTER_GLOBAL_NAME | quiet
+        return check(pid, b"mach-lookup", kind, ctypes.c_char_p(name.encode())) == 0
 
-    return check(pid, None, quiet) == 1 and allowed(inside) and not allowed(outside)
+    return check(pid, None, quiet) == 1 and may_look_up(mark) and not may_look_up(mark + ".not")
 
 
 def _own_pids() -> list[int]:
@@ -287,22 +295,20 @@ def _own_pids() -> list[int]:
 
 
 def kill_leftovers(work: Path | str, *, timeout: float = 10.0) -> int:
-    """Kill every process still running in the sandbox of `work`; return how many.
+    """Kill every process still running in the solver sandbox of `work`; return how many.
 
-    `work` must be a directory given to `solver_profile`, and its parent must not be writable
-    from inside. They are stopped first, so that none can start another while the rest are
-    being found. Raises RuntimeError if some are still there after `timeout`.
+    They are stopped first, so that none can start another while the rest are being found.
+    Raises RuntimeError if some are still there after `timeout`.
     """
-    inside = Path(work).resolve()
-    paths = os.fsencode(inside), os.fsencode(inside.parent)
+    mark = _run_mark(work)
     killed: set[int] = set()
     deadline = time.monotonic() + timeout
     while True:
-        found = [p for p in _own_pids() if _confined_to(p, *paths)]
+        found = [p for p in _own_pids() if _in_run(p, mark)]
         if not found:
             return len(killed)
         if time.monotonic() > deadline:
-            raise RuntimeError(f"processes of the run in {inside} could not be stopped: {found}")
+            raise RuntimeError(f"processes of the run in {work} could not be stopped: {found}")
         for sig in (signal.SIGSTOP, signal.SIGKILL):
             for pid in found:
                 try:
@@ -311,5 +317,5 @@ def kill_leftovers(work: Path | str, *, timeout: float = 10.0) -> int:
                 except ProcessLookupError:
                     pass
             if sig == signal.SIGSTOP:  # catch what was started before the stop took effect
-                found = [p for p in _own_pids() if _confined_to(p, *paths)]
+                found = [p for p in _own_pids() if _in_run(p, mark)]
         time.sleep(0.05)

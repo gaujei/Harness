@@ -18,21 +18,22 @@ Those files are zip archives of XML. The selector compares deliverables as text,
 this it would see only their size.
 
 The file is written by the solver, so it is treated as hostile: the XML unpacked from it is
-limited in total, a document type declaration (the vehicle for entity expansion) is refused,
-and the output stops at the requested length.
+limited in total, so is the number of sheets or slides, a document type declaration (the
+vehicle for entity expansion) is refused, and the output stops at the requested length. This
+runs in the host process, so nothing here may take more than linear time in the input.
 """
 
 from __future__ import annotations
 
 import io
 import posixpath
-import re
 import zipfile
 from typing import Callable
 from xml.parsers import expat
 
 SUFFIXES = (".docx", ".xlsx", ".xlsm", ".pptx")
 MAX_XML_BYTES = 10 * 1024 * 1024  # unpacked, over all the parts read from one file
+MAX_PAGES = 1000  # sheets of a workbook, slides of a presentation
 
 
 class _Full(Exception):
@@ -60,6 +61,9 @@ class _Archive:
         self._zip = zipfile.ZipFile(io.BytesIO(data))
         self._members = {info.filename: info for info in self._zip.infolist()}
         self._budget = MAX_XML_BYTES
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._members
 
     def names(self) -> list[str]:
         return list(self._members)
@@ -92,11 +96,6 @@ class _Archive:
                     raise ValueError("too large unpacked")
                 parser.Parse(chunk, False)
         parser.Parse(b"", True)
-
-
-def _numbered(names: list[str], pattern: str) -> list[str]:
-    found = [(int(m.group(1)), n) for n in names if (m := re.fullmatch(pattern, n))]
-    return [name for _, name in sorted(found)]
 
 
 def _paragraphs(archive: _Archive, name: str, out: _Output) -> None:
@@ -151,38 +150,56 @@ def _shared_strings(archive: _Archive) -> list[str]:
         if inside:
             current.append(data)
 
-    if "xl/sharedStrings.xml" in archive.names():
+    if "xl/sharedStrings.xml" in archive:
         archive.parse("xl/sharedStrings.xml", start, end, text)
     return strings
 
 
-def _sheet_list(archive: _Archive) -> list[tuple[str, str]]:
-    """(sheet name, part name), in workbook order."""
-    sheets: list[tuple[str, str]] = []
+def _ordered_parts(
+    archive: _Archive, index: str, element: str
+) -> list[tuple[dict[str, str], str]]:
+    """The parts that `index` lists in `element`s, in its order: (attributes, part name).
+
+    The order and the file behind each entry come from the index and its relationships; the
+    numbers in the part names say nothing once pages have been moved.
+    """
+    folder, _, file = index.rpartition("/")
+    entries: list[tuple[dict[str, str], str]] = []
     targets: dict[str, str] = {}
 
-    def sheet(tag: str, attrs: dict) -> None:
-        if tag == "sheet":
+    def listed(tag: str, attrs: dict) -> None:
+        if tag == element:
+            if len(entries) >= MAX_PAGES:
+                raise ValueError("too many pages")
+            # The relationship id is the namespaced `id`; a plain `id` may sit beside it.
             relation = next((v for k, v in attrs.items() if k.endswith(" id")), "")
-            sheets.append((attrs.get("name", ""), relation))
+            entries.append((attrs, relation))
 
     def relationship(tag: str, attrs: dict) -> None:
         if tag == "Relationship":
             target = attrs.get("Target", "")
-            path = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
+            path = target.lstrip("/") if target.startswith("/") else f"{folder}/{target}"
             targets[attrs.get("Id", "")] = posixpath.normpath(path)
 
     def ignore(*_args) -> None:
         pass
 
-    archive.parse("xl/workbook.xml", sheet, ignore, ignore)
-    archive.parse("xl/_rels/workbook.xml.rels", relationship, ignore, ignore)
-    return [(name, targets[rel]) for name, rel in sheets if targets.get(rel) in archive.names()]
+    archive.parse(index, listed, ignore, ignore)
+    archive.parse(f"{folder}/_rels/{file}.rels", relationship, ignore, ignore)
+    found: list[tuple[dict[str, str], str]] = []
+    seen: set[str] = set()
+    for attrs, relation in entries:
+        part = targets.get(relation, "")
+        if part in archive and part not in seen:  # each part is read once
+            seen.add(part)
+            found.append((attrs, part))
+    return found
 
 
 def _sheet(archive: _Archive, name: str, strings: list[str], out: _Output) -> None:
     """One line per row: `A1: value`, with the formula after it when there is one."""
     cell: dict[str, str] = {}
+    pieces: list[str] = []  # text arrives in pieces, possibly one character at a time
     collecting = ""
     row_has_cells = False
 
@@ -193,14 +210,20 @@ def _sheet(archive: _Archive, name: str, strings: list[str], out: _Output) -> No
             cell.update(ref=attrs.get("r", "?"), type=attrs.get("t", ""), v="", f="", t="")
         elif tag in ("v", "f", "t") and cell:
             collecting = tag
+            pieces.clear()
 
     def end(tag: str) -> None:
         nonlocal collecting, row_has_cells
         if tag == collecting:
+            cell[tag] += "".join(pieces)
+            pieces.clear()
             collecting = ""
         elif tag == "c" and cell:
             value = cell["v"] or cell["t"]
-            if cell["type"] == "s" and value.isdigit() and int(value) < len(strings):
+            # The length first: converting a very long run of digits is itself slow.
+            if cell["type"] == "s" and len(value) < 10 and value.isdecimal() and (
+                int(value) < len(strings)
+            ):
                 value = strings[int(value)]
             formula = f" (={cell['f']})" if cell["f"] else ""
             if value or formula:
@@ -213,7 +236,7 @@ def _sheet(archive: _Archive, name: str, strings: list[str], out: _Output) -> No
 
     def text(data: str) -> None:
         if collecting:
-            cell[collecting] += data
+            pieces.append(data)
 
     archive.parse(name, start, end, text)
 
@@ -222,17 +245,17 @@ def _extract(archive: _Archive, suffix: str, out: _Output) -> None:
     if suffix == ".docx":
         _paragraphs(archive, "word/document.xml", out)
         for extra in ("word/footnotes.xml", "word/endnotes.xml"):
-            if extra in archive.names():
+            if extra in archive:
                 _paragraphs(archive, extra, out)
     elif suffix == ".pptx":
-        slides = _numbered(archive.names(), r"ppt/slides/slide(\d+)\.xml")
-        for number, name in enumerate(slides, 1):
+        slides = _ordered_parts(archive, "ppt/presentation.xml", "sldId")
+        for number, (_, name) in enumerate(slides, 1):
             out.add(f"## Slide {number}\n")
             _paragraphs(archive, name, out)
     else:
         strings = _shared_strings(archive)
-        for title, name in _sheet_list(archive):
-            out.add(f"## Sheet: {title}\n")
+        for attrs, name in _ordered_parts(archive, "xl/workbook.xml", "sheet"):
+            out.add(f"## Sheet: {attrs.get('name', '')}\n")
             _sheet(archive, name, strings, out)
 
 
