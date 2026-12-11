@@ -14,8 +14,11 @@
 
 """JobBench adapter wired to the runner, with a fake opencode (runner plan, T5)."""
 
+import contextlib
 import json
 import shutil
+import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -164,11 +167,11 @@ def test_jobbench_never_follows_links_in_artifacts(adapter, tmp_path):
 def test_jobbench_binary_and_large_files(adapter, tmp_path):
     root = tmp_path / "work" / "deliverable"
     root.mkdir(parents=True)
-    (root / "a.xlsx").write_bytes(b"PK\0\0data")
+    (root / "a.bin").write_bytes(b"PK\0\0data")  # Office files: see test_office_text.py
     (root / "b.txt").write_text("x" * 300_000, encoding="utf-8")
     (root / "empty").touch()
     files = adapter.deliverable_files(tmp_path)
-    assert files["a.xlsx"] == "(binary file, 8 bytes)"
+    assert files["a.bin"] == "(binary file, 8 bytes)"
     assert files["b.txt"].endswith("(truncated; 300000 bytes in total)")
     assert "empty" not in files
 
@@ -320,3 +323,55 @@ def test_jobbench_interrupted_set_aside_can_be_resumed(
     # The archived run is never separated from the record that identifies it.
     record = json.loads((archived[0].parent / "record.json").read_text(encoding="utf-8"))
     assert (record["run_id"], record["outcome"]["status"]) == ("r1", "failed")
+
+
+def test_a_surviving_process_cannot_make_a_retry_write_outside(
+    adapter, tmp_path, monkeypatch, make_fake_opencode
+):
+    # Enough task files that preparing the work directory takes a while.
+    folder = tmp_path / "dataset" / "analyst" / "task1" / "task_folder"
+    for number in range(200):
+        (folder / f"data{number}.csv").write_text("a,b\n" * 200, encoding="utf-8")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("ORIGINAL", encoding="utf-8")
+    stop = tmp_path / "stop"
+    # The one port the solver may reach, so that the test can hear the survivor.
+    listener = socket.create_server(("127.0.0.1", 0), backlog=128)
+    port = listener.getsockname()[1]
+    monkeypatch.setattr(config, "LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
+    settings = {
+        "FAKE_OC_TARGET": str(victim),
+        "FAKE_OC_STOP": str(stop),
+        "FAKE_OC_PORT": str(port),
+    }
+    monkeypatch.setattr(config, "OPENCODE_BIN", make_fake_opencode("jb_hop", **settings))
+
+    def survivor_calls() -> bool:
+        listener.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                listener.accept()[0].close()
+        listener.settimeout(3)
+        try:
+            listener.accept()[0].close()
+        except TimeoutError:
+            return False
+        return True
+
+    try:
+        first = adapter.execute(TASK, None, "r1", timeout=30)
+        assert json.loads((first / "result.json").read_text("utf-8"))["status"] == "failed"
+        assert survivor_calls()  # it got away from the cleanup
+        second = adapter.execute(TASK, None, "r1", timeout=30)
+        assert second == first
+        assert victim.read_text(encoding="utf-8") == "ORIGINAL"
+        agents = second / "work" / "AGENTS.md"
+        assert agents.is_file() and not agents.is_symlink()
+        assert sorted(p.name for p in second.glob("work*")) == ["work"]
+    finally:
+        stop.touch()
+        deadline = time.monotonic() + 10
+        while survivor_calls() and time.monotonic() < deadline:
+            pass
+        listener.close()
+

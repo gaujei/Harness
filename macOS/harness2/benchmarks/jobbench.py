@@ -15,9 +15,9 @@
 """JobBench adapter: tasks, splits, prompts, launcher bodies, deliverables and scores.
 
 macOS port (BENCH-B): needs the upstream `dataset/` tree, which is not in this repo. Rollouts
-run through `jb_opencode_runner`. The adapter has no `spec`, `substrate` or rubric `score`
-yet, so the `harness2` sweep cannot drive JobBench; `demo.DemoAdapter` remains the only
-end-to-end path.
+run through `jb_opencode_runner`. The core sweep can drive this adapter (rollouts and
+selection). It has no rubric `score` yet, so results cannot be judged, and the `harness2`
+command line does not offer `--bench jb` yet.
 """
 
 from __future__ import annotations
@@ -36,8 +36,11 @@ from typing import Any, Mapping
 
 from .. import config
 from ..core import runmark
+from ..core.spec import BenchPrompts, BenchSpec, ChannelSpec, resolve_channel_model
 from ..substrate.base import Install, Launcher, RunRequest
-from ..substrate.opencode import render_events
+from ..substrate.opencode import OpencodeSubstrate, render_events
+from . import office_text
+from .jb_prompts import jobbench_prompts
 from .tasks import discover_jb
 
 log = logging.getLogger(__name__)
@@ -45,7 +48,9 @@ log = logging.getLogger(__name__)
 TRAJECTORY_MAX_CHARS = 200_000
 DELIVERABLE_MAX_FILES = 200
 DELIVERABLE_MAX_BYTES = 200_000
+OFFICE_MAX_BYTES = 20 * 1024 * 1024  # an Office file must be read whole to be unpacked
 DELIVERABLE_MAX_ENTRIES = 10_000
+DELIVERABLE_MAX_DEPTH = 32
 # Core turns a deliverable name into a file name, which the file system limits to 255 bytes.
 DELIVERABLE_MAX_NAME = 200
 
@@ -62,26 +67,45 @@ def _run_dir_name(run_id: str) -> str:
     return "__".join(parts).encode("utf-8")[:120].decode("utf-8", "ignore") + "-" + digest
 
 
+def _open_in_run(run_dir: Path, parts: tuple[str, ...], flags: int) -> int:
+    """Open run_dir/<parts>, following no link at any step.
+
+    The solver can write everything below `work/`, and a process it left behind may still be
+    changing it. Checking a path and then opening it by name would let a directory be swapped
+    for a link in between, and the host, which no sandbox confines, would read wherever it
+    points: the grading criteria, for one. So each directory is opened from the one before.
+    """
+    fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in parts[:-1]:
+            below = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        return os.open(parts[-1], flags | os.O_NOFOLLOW, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
 def _deliverables(run_dir: Path) -> list[Path]:
     """Non-empty regular files under work/deliverable/. Symlinks are never followed.
 
-    The solver controls this tree: what cannot be examined is left out, and the walk stops
-    after DELIVERABLE_MAX_ENTRIES entries of any kind.
+    The solver controls this tree: what cannot be examined is left out, the walk stops after
+    DELIVERABLE_MAX_ENTRIES entries of any kind, and it goes DELIVERABLE_MAX_DEPTH directories
+    down at most (each is opened from the top).
     """
-    work = Path(run_dir) / "work"
-    root = work / "deliverable"
-    try:
-        if work.is_symlink() or root.is_symlink() or not root.is_dir():
-            return []
-    except OSError:
-        return []
+    run_dir = Path(run_dir)
     found: list[Path] = []
-    pending = [os.fspath(root)]
+    pending = [("work", "deliverable")]
     seen = 0
     while pending and seen < DELIVERABLE_MAX_ENTRIES:
+        parts = pending.pop()
+        try:
+            fd = _open_in_run(run_dir, parts, os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
+            continue
         try:
             # scandir yields entries as they are read, so a huge directory is not listed whole.
-            with os.scandir(pending.pop()) as entries:
+            with os.scandir(fd) as entries:
                 for entry in entries:
                     seen += 1
                     try:
@@ -91,28 +115,41 @@ def _deliverables(run_dir: Path) -> list[Path]:
                     if info is None:
                         pass
                     elif stat.S_ISDIR(info.st_mode):
-                        pending.append(entry.path)
+                        if len(parts) - 2 < DELIVERABLE_MAX_DEPTH:
+                            pending.append((*parts, entry.name))
                     elif stat.S_ISREG(info.st_mode) and info.st_size > 0:
-                        found.append(Path(entry.path))
+                        found.append(run_dir.joinpath(*parts, entry.name))
                     if seen >= DELIVERABLE_MAX_ENTRIES:
                         break
         except OSError:
             continue
+        finally:
+            os.close(fd)
     return sorted(found)
 
 
-def _read_deliverable(path: Path) -> str:
+def _read_deliverable(run_dir: Path, path: Path) -> str:
     """The file as text, or a description of why it is not shown."""
     try:
-        # NONBLOCK and the fstat check: the path may have become a pipe or a link.
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        # NONBLOCK and the fstat check: the path may have become a pipe.
+        parts = path.relative_to(run_dir).parts
+        fd = _open_in_run(run_dir, parts, os.O_RDONLY | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 return "(unreadable file: not a regular file)"
-            data = stream.read(DELIVERABLE_MAX_BYTES + 1)
+            office = path.suffix.lower() in office_text.SUFFIXES
+            data = stream.read((OFFICE_MAX_BYTES if office else DELIVERABLE_MAX_BYTES) + 1)
     except OSError as exc:
         return f"(unreadable file: {exc.strerror})"
+    if office:
+        if len(data) > OFFICE_MAX_BYTES:
+            return f"(file too large to read, {info.st_size} bytes)"
+        try:
+            text, truncated = office_text.office_text(data, path.suffix, DELIVERABLE_MAX_BYTES)
+        except ValueError:
+            return f"(unreadable {path.suffix.lower()} file, {info.st_size} bytes)"
+        return text + ("\n(truncated)" if truncated else "")
     if b"\0" in data:
         return f"(binary file, {info.st_size} bytes)"
     text = data[:DELIVERABLE_MAX_BYTES].decode("utf-8", errors="replace")
@@ -147,11 +184,31 @@ def _owned(lock: Path, run_id: str):
         yield
 
 
+def make_spec(runs_root: Path) -> BenchSpec:
+    """The upstream JobBench cell on OpenCode, with a local model for proposer and selector."""
+    # The solver takes `lmstudio/<id>`; the proposer takes the bare LM Studio id, which need
+    # not contain a slash, and adds that prefix itself.
+    model = config.IMPROVER_MODEL.removeprefix("lmstudio/")
+    channel = (
+        ChannelSpec("opencode", model, effort="high")
+        if model
+        else resolve_channel_model(None, None, effort="high")
+    )
+    return BenchSpec(
+        name="jb",
+        runs_root=runs_root,
+        install_mode="workspace_agents_md",
+        prompts=jobbench_prompts(),
+        channels={"proposer": channel, "selector": channel},
+        domain_word="profession",
+        leak_globs=("RUBRICS.json", "eval_result/**", "expected/**", "reference/**"),
+        allow_subagents=True,
+        proposer_deliverables="contents",
+    )
+
+
 class JobBenchAdapter:
     """Adapter for JobBench benchmark tasks."""
-
-    # BenchSpec is not constructed here: the upstream `label=`/`repo=` form no longer matches
-    # core.spec.BenchSpec. The macOS spec is decided in BENCH-B (§3.1.1).
 
     def __init__(
         self,
@@ -163,6 +220,8 @@ class JobBenchAdapter:
         self._dataset_root = dataset_root or (config.jb_repo() / "dataset" / "main")
         self._runs_root = Path(runs_root or (config.ROOT / "runs" / "jobbench"))
         self._model = config.SOLVER_MODEL_OC if model is None else model
+        self.substrate = OpencodeSubstrate()
+        self.spec = make_spec(self._runs_root)
 
     def private_dirs(self) -> list[Path]:
         """What a solver must not read: the dataset (with its rubrics) and other runs."""
@@ -175,6 +234,10 @@ class JobBenchAdapter:
     def domain_of(self, task_id: str) -> str:
         """The profession directory is the domain."""
         return task_id.split("/", 1)[0]
+
+    def prompts_for(self, task_id: str) -> BenchPrompts:
+        profession = self.domain_of(task_id)
+        return jobbench_prompts(domain=profession, profession=profession)
 
     def task_prompt(self, task_id: str) -> str:
         """The upstream prompt is the task folder's TASK_INSTRUCTIONS.txt."""
@@ -318,11 +381,14 @@ class JobBenchAdapter:
         return render_events(stream, obs_trunc=obs_trunc, max_chars=TRAJECTORY_MAX_CHARS)
 
     def deliverable_files(self, run_dir: Path) -> dict[str, str]:
-        """Relative name -> text. Binary files (including Office files) are only described."""
-        root = Path(run_dir) / "work" / "deliverable"
+        """Relative name -> text. Word, Excel and PowerPoint files are converted; other binary
+        files are only described."""
+        run_dir = Path(run_dir)
+        root = run_dir / "work" / "deliverable"
         out = {}
         for path in _deliverables(run_dir)[:DELIVERABLE_MAX_FILES]:
-            out[_short_name(path.relative_to(root).as_posix())] = _read_deliverable(path)
+            name = _short_name(path.relative_to(root).as_posix())
+            out[name] = _read_deliverable(run_dir, path)
         return out
 
     def deliverable_text(self, run_dir: Path) -> str:

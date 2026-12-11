@@ -15,7 +15,11 @@
 """run_rollout with a fake opencode under the real macOS sandbox (runner plan, T2/T3)."""
 
 import json
+import os
+import re
+import shutil
 import socket
+import subprocess
 import time
 from pathlib import Path
 
@@ -90,14 +94,34 @@ def test_rollout_argv_and_scrubbed_env(rollout, tmp_path, monkeypatch):
     assert "--auto" not in argv
     assert "OPENAI_API_KEY" not in record["env_keys"]
     assert "OPENCODE_CONFIG_CONTENT" in record["env_keys"]
-    assert record["TMPDIR"] == str(work / ".tmp")
-    assert record["cwd"] == str(work)
+    # While it ran, the work directory had a name of its own.
+    used = Path(record["cwd"])
+    assert used.parent == work.parent and re.fullmatch(r"work\.[0-9a-f]{16}", used.name)
+    assert not used.exists()
+    assert record["TMPDIR"] == str(used / ".tmp")
 
 
-def test_opencode_config_denies_shell_and_names_local_model(tmp_path):
+def test_opencode_config_allows_shell_denies_web_and_names_local_model(tmp_path):
     value = json.loads(runner._opencode_config(tmp_path, "lmstudio/org/model"))
-    assert value["permission"]["bash"] == "deny"
+    assert value["permission"]["bash"] == "allow"
+    assert value["permission"]["webfetch"] == value["permission"]["websearch"] == "deny"
+    assert runner.sandbox.permission_block(tmp_path)["bash"] == "deny"  # proposer's default
     assert list(value["provider"]["lmstudio"]["models"]) == ["org/model"]
+
+
+def test_helper_scripts_are_listed_for_the_solver(rollout, tmp_path):
+    harness = tmp_path / "harness_with_script"
+    shutil.copytree(BASELINE, harness)
+    (harness / "scripts" / "check.py").write_text(
+        '"""Check the totals."""\nprint(1)\n', encoding="utf-8"
+    )
+    (harness / "scripts" / "_private.py").write_text("", encoding="utf-8")
+    rollout("jb_ok", base_harness=harness)
+    work = tmp_path / "run" / "work"
+    agents = (work / "AGENTS.md").read_text(encoding="utf-8")
+    assert "- `python3 scripts/check.py` — Check the totals." in agents
+    assert "_private" not in agents
+    assert (work / "scripts" / "check.py").is_file()
 
 
 def test_rollout_nonzero(rollout):
@@ -190,6 +214,48 @@ def test_background_process_is_killed_when_the_solver_exits(rollout, tmp_path):
     rollout("jb_background")
     time.sleep(1.5)
     assert not (tmp_path / "run" / "work" / "deliverable" / "late.txt").exists()
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_processes_that_leave_the_group_are_killed_too(rollout, tmp_path):
+    bystanders = [subprocess.Popen(["/bin/sleep", "60"])]
+    # Another run's solver, in its own sandbox: not ours to kill.
+    other = tmp_path / "other_run" / "work"
+    other.mkdir(parents=True)
+    argv, env = sandbox.wrap_solver(["/bin/sleep", "60"], other)
+    bystanders.append(subprocess.Popen(argv, env=env, cwd=other))
+    # Some other sandboxed program that was given this run's work directory, and one that may
+    # look up any service: neither carries the run's mark alone.
+    ours = tmp_path / "run" / "work"
+    for profile in (
+        sandbox.os_profile(ours) + "(deny mach-lookup)\n",
+        sandbox.os_profile(ours),
+    ):
+        argv = [sandbox.SANDBOX_EXEC, "-p", profile, "/bin/sleep", "60"]
+        bystanders.append(subprocess.Popen(argv, cwd=tmp_path))
+    try:
+        result = rollout("jb_detach")
+        assert result["status"] == "success"
+        work = tmp_path / "run" / "work"
+        pids = [int(p.name.split(".")[1]) for p in work.glob("pid.*")]
+        assert len(pids) == 2
+        deadline = time.time() + 5
+        while any(map(_alive, pids)) and time.time() < deadline:
+            time.sleep(0.05)
+        assert not any(map(_alive, pids))
+        assert all(p.poll() is None for p in bystanders)
+        assert sandbox.kill_leftovers(other) == 1
+    finally:
+        for process in bystanders:
+            process.kill()
+            process.wait()
 
 
 def _listen():

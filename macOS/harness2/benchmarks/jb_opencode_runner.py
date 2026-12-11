@@ -22,13 +22,15 @@ Run directory layout:
     result.json    the outcome
     marker.json    present only when the output was preserved completely
     work/          the solver's working directory, the only place it can write
+                   (called work.<random> while it runs)
       task/          copy of the task folder
       harness/       copy of the harness used for this run
       deliverable/   what the solver hands in
       AGENTS.md      the harness prose, appended to OpenCode's own system prompt
 
 The solver runs inside the OS sandbox (``sandbox.wrap_solver``) with a scrubbed
-environment, without ``--auto``, and with OpenCode's shell and web tools denied. It can write
+environment, without ``--auto``, and with OpenCode's web tools denied. Shell commands are
+allowed, so it can run any program: the sandbox is the boundary. It can write
 only to ``work/``. It cannot read home directories, mounted volumes, the task's source
 directory or the rest of the run directory. The files that record the outcome are outside
 ``work/``, so the solver cannot change them.
@@ -67,6 +69,7 @@ import json
 import math
 import os
 import random
+import re
 import secrets
 import shutil
 import socket
@@ -120,6 +123,14 @@ def _require_plain_tree(root: Path) -> None:
                 raise ValueError(f"symlink not allowed: {path}")
 
 
+def _script_doc(script: Path) -> str:
+    """The first line of the script's docstring, if it starts with one."""
+    text = script.read_text(encoding="utf-8", errors="replace")
+    found = re.search(r'^\s*(?:"""|\'\'\')(.+)', text)
+    line = found.group(1).strip().rstrip("\"'").strip() if found else ""
+    return line[:120] or "helper script"
+
+
 def _install_harness(harness: Path, run_dir: Path) -> None:
     """Place the harness where OpenCode looks for it."""
     prose = [
@@ -129,6 +140,13 @@ def _install_harness(harness: Path, run_dir: Path) -> None:
     ]
     if not (harness / "systemprompt.md").is_file():
         raise ValueError(f"harness has no systemprompt.md: {harness}")
+    helpers = sorted(p for p in harness.glob("scripts/*.py") if not p.name.startswith("_"))
+    if helpers:  # the solver would not otherwise know they exist
+        prose.append(
+            "# Helper scripts (run via the shell)\n\nDeterministic helpers are available "
+            "in `./scripts`. Prefer them over hand-rolling the same logic:\n\n"
+            + "\n".join(f"- `python3 scripts/{s.name}` — {_script_doc(s)}" for s in helpers)
+        )
     (run_dir / "AGENTS.md").write_text(
         "\n\n---\n\n".join(p for p in prose if p) + "\n", encoding="utf-8"
     )
@@ -150,7 +168,10 @@ def _install_harness(harness: Path, run_dir: Path) -> None:
 
 def _opencode_config(run_dir: Path, model: str) -> str:
     """``OPENCODE_CONFIG_CONTENT``: the permission block, plus the local provider if used."""
-    value = {"$schema": sandbox.SCHEMA_URL, "permission": sandbox.permission_block(run_dir)}
+    # Shell commands are allowed: harness scripts and most deliverables need them. The OS
+    # sandbox around the whole solver is what confines them.
+    permission = sandbox.permission_block(run_dir, shell=True)
+    value = {"$schema": sandbox.SCHEMA_URL, "permission": permission}
     provider, _, model_id = model.partition("/")
     if provider == "lmstudio" and model_id:
         value["provider"] = sandbox.provider_block(config.LOCAL_BASE_URL, [model_id])
@@ -267,11 +288,18 @@ def run_rollout(
     for source in (task_folder.resolve(), base_harness.resolve()):
         if run_dir.is_relative_to(source):
             raise ValueError(f"run_dir must not be inside {source}")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    if any(run_dir.iterdir()):
+    # Looked at before it is made: a process left by an earlier attempt here could create its
+    # own old directory inside a run_dir that exists, but cannot create run_dir.
+    if run_dir.exists() and any(run_dir.iterdir()):
         raise FileExistsError(f"run directory is not empty: {run_dir}")
+    run_dir.mkdir(parents=True, exist_ok=True)
 
-    work = run_dir / "work"
+    # The sandbox grants writing by path, and a process may survive the run (see sandbox.py).
+    # So the solver works under a name used only once, renamed to `work` afterwards: what is
+    # left running can then create nothing among these results, and cannot touch the next
+    # attempt's files, which the host writes and would follow a planted link out of. (Files it
+    # already has open in this attempt it can still write to.)
+    work = run_dir / f"work.{secrets.token_hex(8)}"
     work.mkdir()
     (work / ".home").mkdir()
     shutil.copytree(task_folder, work / "task")
@@ -308,16 +336,24 @@ def run_rollout(
         # The task's directory holds its rubric next to the task folder.
         private=[task_folder.resolve().parent, run_dir, *private],
     )
-    result = run_bounded(
-        argv,
-        cwd=work,
-        output_dir=run_dir,
-        env=env,
-        timeout=timeout,
-        drain_grace=drain_grace,
-        max_bytes=max_bytes,
-        stdout_name="stream.jsonl",
-    )
+    try:
+        result = run_bounded(
+            argv,
+            cwd=work,
+            output_dir=run_dir,
+            env=env,
+            timeout=timeout,
+            drain_grace=drain_grace,
+            max_bytes=max_bytes,
+            stdout_name="stream.jsonl",
+        )
+    finally:
+        # A command the solver started in its own session outlives the process group. This
+        # catches ordinary leftovers, not one determined to stay (see sandbox.py).
+        try:
+            sandbox.kill_leftovers(work)
+        finally:
+            work.rename(run_dir / "work")
     if result["status"] == "success":
         reason = None
         if _reports_error(run_dir / "stream.jsonl"):

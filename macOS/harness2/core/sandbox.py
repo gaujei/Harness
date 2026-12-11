@@ -29,21 +29,30 @@ access is denied for them. Rollouts that must execute code are not proposer sess
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import json
 import os
 import pwd
+import signal
+import subprocess
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
 SCHEMA_URL = "https://opencode.ai/config.json"
 
 
-def permission_block(cwd: Path | str) -> dict:
-    """The OpenCode `permission` block that confines a session to `cwd`."""
+def permission_block(cwd: Path | str, *, shell: bool = False) -> dict:
+    """The OpenCode `permission` block that confines a session to `cwd`.
+
+    `shell` allows shell commands. They are not bound by the rest of this block, so pass it
+    only for a session that runs inside `solver_profile`, which is what then confines it.
+    """
     root = str(Path(cwd).resolve())
     return {
         "edit": "allow",
-        "bash": "deny",
+        "bash": "allow" if shell else "deny",
         # Web access is a read of the outside world: deny it too (not the write boundary).
         "webfetch": "deny",
         "websearch": "deny",
@@ -166,6 +175,19 @@ def private_roots() -> list[Path]:
     return [*dict.fromkeys(p.resolve() for p in homes), Path("/Users"), Path("/Volumes")]
 
 
+def _run_mark(work: Path | str) -> str:
+    """A service name that only the sandbox of `work` may look up."""
+    digest = hashlib.sha256(os.fsencode(Path(work).resolve())).hexdigest()
+    return f"harness2.run.{digest[:32]}"
+
+
+# The only devices a solver may open. Everything else under /dev is closed to it, above all the
+# terminals: they belong to the user, so it could otherwise read what is typed into any of
+# them, passwords included. /dev/tty is left out for the same reason. /dev/fd only reaches the
+# files a process already has open.
+SOLVER_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper")
+
+
 def solver_profile(
     work: Path | str,
     *,
@@ -179,7 +201,8 @@ def solver_profile(
     `work`. It has no network apart from outgoing connections to `local_ports` on this
     machine, and `serve_ports`, on which it may also listen (for a server of its own). It cannot look up any system service: such services act outside the sandbox and
     would hand it the clipboard, keychain items or preference files it cannot read itself.
-    Apple Events, opening applications and creating launchd jobs are denied as well. It can
+    Apple Events, opening applications and creating launchd jobs are denied as well. Of the
+    devices it can open only `SOLVER_DEVICES`. It can
     signal and inspect only processes in its own sandbox, so it cannot stop other programs or
     read the host's environment. Other places, such as /private/tmp, stay readable, and so
     does the home of another account kept outside /Users.
@@ -191,10 +214,13 @@ def solver_profile(
         for port in serve_ports
         for operation in ("network-bind", "network-inbound")
     ]
+    devices = " ".join(f"(literal {_quote(d)})" for d in SOLVER_DEVICES)
     rules = [
         "(deny file-read-data " + " ".join(f"(subpath {_quote(p)})" for p in hidden) + ")",
         # Later rules win, so this re-opens `work` even when it is under a hidden directory.
         f"(allow file-read-data (subpath {_quote(Path(work).resolve())}))",
+        '(deny file-read-data file-write* file-ioctl (subpath "/dev"))',
+        f'(allow file-read-data file-write* file-ioctl {devices} (subpath "/dev/fd"))',
         "(deny network*)",
         *(
             f'(allow network-outbound (remote ip "localhost:{int(p)}"))'
@@ -206,6 +232,9 @@ def solver_profile(
         "(deny job-creation)",
         "(deny user-preference-read)",
         "(deny mach-lookup)",
+        # No service has this name, so this grants nothing. It is how `kill_leftovers`
+        # recognises the processes of this run.
+        f"(allow mach-lookup (global-name {_quote(_run_mark(work))}))",
         "(deny signal)",
         "(allow signal (target same-sandbox))",
         "(deny process-info*)",
@@ -237,3 +266,72 @@ def wrap_solver(
         work, local_ports=local_ports, serve_ports=serve_ports, private=private
     )
     return _sandboxed(argv, profile), os_env(env, work)
+
+
+# ---------------------------------------------------------------------------
+# Cleaning up after a solver.
+#
+# Killing the solver's process group is not enough: a process can start its own session and
+# outlive the run, still able to change the work directory while it is being read. Every
+# descendant keeps the sandbox, though, and cannot leave it or apply another, so the kernel can
+# tell which processes belong to a run: the sandboxed ones that may look up the run's own
+# service name (see `_run_mark`) but not other names. What a process may write says too little:
+# another sandboxed program can have been given the same directory.
+#
+# This is best effort. The processes are listed and then examined one by one, so one that keeps
+# forking and exiting is gone before it is looked at, and survives. It stays confined, but
+# nothing may assume a work directory is quiet: read it as if it were still being changed.
+# ---------------------------------------------------------------------------
+
+_FILTER_GLOBAL_NAME = 2
+
+
+def _in_run(pid: int, mark: str) -> bool:
+    """Whether `pid` runs under the solver profile that carries `mark`."""
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    quiet = ctypes.c_int.in_dll(lib, "SANDBOX_CHECK_NO_REPORT").value
+    check = lib.sandbox_check
+    # Only the fixed parameters: ctypes then passes the name as a variadic argument.
+    check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    check.restype = ctypes.c_int
+
+    def may_look_up(name: str) -> bool:
+        kind = _FILTER_GLOBAL_NAME | quiet
+        return check(pid, b"mach-lookup", kind, ctypes.c_char_p(name.encode())) == 0
+
+    return check(pid, None, quiet) == 1 and may_look_up(mark) and not may_look_up(mark + ".not")
+
+
+def _own_pids() -> list[int]:
+    listing = subprocess.run(
+        ["/bin/ps", "-x", "-o", "pid="], capture_output=True, text=True, check=True
+    )
+    return [int(p) for p in listing.stdout.split() if int(p) != os.getpid()]
+
+
+def kill_leftovers(work: Path | str, *, timeout: float = 10.0) -> int:
+    """Kill the processes found running in the solver sandbox of `work`; return how many.
+
+    They are stopped first, so that none can start another while the rest are being found.
+    A process that keeps replacing itself can go unnoticed. Raises RuntimeError if processes
+    are still being found after `timeout`.
+    """
+    mark = _run_mark(work)
+    killed: set[int] = set()
+    deadline = time.monotonic() + timeout
+    while True:
+        found = [p for p in _own_pids() if _in_run(p, mark)]
+        if not found:
+            return len(killed)
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"processes of the run in {work} could not be stopped: {found}")
+        for sig in (signal.SIGSTOP, signal.SIGKILL):
+            for pid in found:
+                try:
+                    os.kill(pid, sig)
+                    killed.add(pid)
+                except ProcessLookupError:
+                    pass
+            if sig == signal.SIGSTOP:  # catch what was started before the stop took effect
+                found = [p for p in _own_pids() if _in_run(p, mark)]
+        time.sleep(0.05)

@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import os
+import pty
 import socket
 import subprocess
 import sys
@@ -111,7 +113,11 @@ def test_solver_cannot_read_preferences(tmp_path):
 def test_profile_denies_every_service_lookup(tmp_path):
     profile = sandbox.solver_profile(tmp_path)
     assert "(deny mach-lookup)\n" in profile
-    assert "(allow mach-lookup" not in profile
+    # The one exception is the run's own mark, a name no service has.
+    allowed = [line for line in profile.splitlines() if line.startswith("(allow mach-lookup")]
+    assert allowed == [f'(allow mach-lookup (global-name "{sandbox._run_mark(tmp_path)}"))']
+    assert sandbox._run_mark(tmp_path).startswith("harness2.run.")
+    assert sandbox._run_mark(tmp_path) != sandbox._run_mark(tmp_path / "other")
 
 
 @pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
@@ -212,3 +218,49 @@ for port in map(int, sys.argv[1:]):
     )
     done = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert done.stdout.split() == ["served", "blocked"]
+
+
+def _in_sandbox(work, code, *args):
+    argv, env = sandbox.wrap_solver([sys.executable, "-I", "-c", code, *args], work)
+    return subprocess.run(
+        argv, env=env, cwd=work, capture_output=True, text=True, timeout=30,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_open_the_users_terminals(tmp_path):
+    # A terminal of our own, standing in for one of the user's.
+    ours, theirs = pty.openpty()
+    try:
+        code = (
+            "import os, sys\n"
+            "for flags in (os.O_RDONLY, os.O_WRONLY, os.O_RDWR):\n"
+            "    try:\n"
+            "        os.open(sys.argv[1], flags | os.O_NOCTTY | os.O_NONBLOCK)\n"
+            "        print('opened', flags)\n"
+            "    except PermissionError:\n"
+            "        print('denied')\n"
+        )
+        done = _in_sandbox(tmp_path, code, os.ttyname(theirs))
+        assert done.stdout.split() == ["denied"] * 3, done.stderr
+    finally:
+        os.close(ours)
+        os.close(theirs)
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_can_use_the_devices_programs_need(tmp_path):
+    code = (
+        "import os, subprocess\n"
+        "assert len(os.urandom(8)) == 8\n"
+        "for name in ('/dev/null', '/dev/zero', '/dev/random', '/dev/urandom'):\n"
+        "    with open(name, 'rb') as device:\n"
+        "        device.read(1)\n"
+        "open('/dev/null', 'w').write('x')\n"
+        "subprocess.run(['/bin/bash', '-c', 'echo hi >/dev/null; cat <(echo through-fd)'],\n"
+        "               check=True)\n"
+    )
+    done = _in_sandbox(tmp_path, code)
+    assert (done.returncode, done.stdout.strip()) == (0, "through-fd"), done.stderr
+
