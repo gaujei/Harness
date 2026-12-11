@@ -15,9 +15,9 @@
 """JobBench adapter: tasks, splits, prompts, launcher bodies, deliverables and scores.
 
 macOS port (BENCH-B): needs the upstream `dataset/` tree, which is not in this repo. Rollouts
-run through `jb_opencode_runner`. The adapter has no `spec`, `substrate` or rubric `score`
-yet, so the `harness2` sweep cannot drive JobBench; `demo.DemoAdapter` remains the only
-end-to-end path.
+run through `jb_opencode_runner`. The core sweep can drive this adapter (rollouts and
+selection). It has no rubric `score` yet, so results cannot be judged, and the `harness2`
+command line does not offer `--bench jb` yet.
 """
 
 from __future__ import annotations
@@ -36,8 +36,10 @@ from typing import Any, Mapping
 
 from .. import config
 from ..core import runmark
+from ..core.spec import BenchPrompts, BenchSpec, resolve_channel_model
 from ..substrate.base import Install, Launcher, RunRequest
-from ..substrate.opencode import render_events
+from ..substrate.opencode import OpencodeSubstrate, render_events
+from .jb_prompts import jobbench_prompts
 from .tasks import discover_jb
 
 log = logging.getLogger(__name__)
@@ -147,11 +149,29 @@ def _owned(lock: Path, run_id: str):
         yield
 
 
+def make_spec(runs_root: Path) -> BenchSpec:
+    """The upstream JobBench cell on OpenCode, with a local model for proposer and selector."""
+    model = config.IMPROVER_MODEL
+    channel = (
+        resolve_channel_model("opencode", model, effort="high")
+        if model
+        else resolve_channel_model(None, None, effort="high")
+    )
+    return BenchSpec(
+        name="jb",
+        runs_root=runs_root,
+        install_mode="workspace_agents_md",
+        prompts=jobbench_prompts(),
+        channels={"proposer": channel, "selector": channel},
+        domain_word="profession",
+        leak_globs=("RUBRICS.json", "eval_result/**", "expected/**", "reference/**"),
+        allow_subagents=True,
+        proposer_deliverables="contents",
+    )
+
+
 class JobBenchAdapter:
     """Adapter for JobBench benchmark tasks."""
-
-    # BenchSpec is not constructed here: the upstream `label=`/`repo=` form no longer matches
-    # core.spec.BenchSpec. The macOS spec is decided in BENCH-B (§3.1.1).
 
     def __init__(
         self,
@@ -163,6 +183,8 @@ class JobBenchAdapter:
         self._dataset_root = dataset_root or (config.jb_repo() / "dataset" / "main")
         self._runs_root = Path(runs_root or (config.ROOT / "runs" / "jobbench"))
         self._model = config.SOLVER_MODEL_OC if model is None else model
+        self.substrate = OpencodeSubstrate()
+        self.spec = make_spec(self._runs_root)
 
     def private_dirs(self) -> list[Path]:
         """What a solver must not read: the dataset (with its rubrics) and other runs."""
@@ -175,6 +197,10 @@ class JobBenchAdapter:
     def domain_of(self, task_id: str) -> str:
         """The profession directory is the domain."""
         return task_id.split("/", 1)[0]
+
+    def prompts_for(self, task_id: str) -> BenchPrompts:
+        profession = self.domain_of(task_id)
+        return jobbench_prompts(domain=profession, profession=profession)
 
     def task_prompt(self, task_id: str) -> str:
         """The upstream prompt is the task folder's TASK_INSTRUCTIONS.txt."""
