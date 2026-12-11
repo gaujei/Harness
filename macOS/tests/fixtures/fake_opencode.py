@@ -37,6 +37,10 @@ JobBench runner modes (deliverables go to deliverable/):
     jb_background     – leave a child that writes deliverable/late.txt after one second.
     jb_detach         – leave a process in its own session, which starts another one; both
                         write their pids to pid.* and keep appending to the deliverable.
+    jb_hop            – leave a process that keeps replacing itself (so it cannot be found),
+                        keeps trying to link AGENTS.md in the work directory to
+                        FAKE_OC_TARGET, and connects to port FAKE_OC_PORT; it ends when the
+                        file FAKE_OC_STOP appears. Then exit 1.
     jb_reach          – write a deliverable, then report which files in FAKE_OC_FILES it can
                         read and which ports in FAKE_OC_PORTS it can connect to.
 """
@@ -86,8 +90,42 @@ def _write_deliverable(cwd: str) -> None:
         f.write(os.environ.get("FAKE_OC_ANSWER", "done"))
 
 
+_HOPPER = """
+import os, socket, sys, time
+work, target, stop, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+os.chdir('/')
+open(work + '/ready', 'w').close()
+end, called = time.time() + 30, 0.0
+while time.time() < end and not os.path.exists(stop):
+    if os.fork():
+        os._exit(0)
+    for _ in range(20):
+        try:
+            os.symlink(target, work + '/AGENTS.md')
+        except OSError:
+            pass
+        time.sleep(0.0001)
+    if time.time() - called > 0.05:
+        called = time.time()
+        try:
+            socket.create_connection(('127.0.0.1', port), 1).close()
+        except OSError:
+            pass
+"""
+
+
 def _jb(mode: str, cwd: str) -> None:
-    if mode == "jb_detach":
+    if mode == "jb_hop":
+        args = [os.environ[f"FAKE_OC_{name}"] for name in ("TARGET", "STOP", "PORT")]
+        quiet = subprocess.DEVNULL
+        subprocess.Popen(
+            [sys.executable, "-I", "-c", _HOPPER, cwd, *args],
+            stdin=quiet, stdout=quiet, stderr=quiet, start_new_session=True,
+        )
+        while not os.path.exists(os.path.join(cwd, "ready")):
+            time.sleep(0.02)
+        sys.exit(1)
+    elif mode == "jb_detach":
         _write_deliverable(cwd)
         child = (
             "import os,subprocess,sys,time\n"

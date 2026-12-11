@@ -16,6 +16,7 @@
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -93,8 +94,11 @@ def test_rollout_argv_and_scrubbed_env(rollout, tmp_path, monkeypatch):
     assert "--auto" not in argv
     assert "OPENAI_API_KEY" not in record["env_keys"]
     assert "OPENCODE_CONFIG_CONTENT" in record["env_keys"]
-    assert record["TMPDIR"] == str(work / ".tmp")
-    assert record["cwd"] == str(work)
+    # While it ran, the work directory had a name of its own.
+    used = Path(record["cwd"])
+    assert used.parent == work.parent and re.fullmatch(r"work\.[0-9a-f]{16}", used.name)
+    assert not used.exists()
+    assert record["TMPDIR"] == str(used / ".tmp")
 
 
 def test_opencode_config_allows_shell_denies_web_and_names_local_model(tmp_path):

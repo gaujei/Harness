@@ -22,6 +22,7 @@ Run directory layout:
     result.json    the outcome
     marker.json    present only when the output was preserved completely
     work/          the solver's working directory, the only place it can write
+                   (called work.<random> while it runs)
       task/          copy of the task folder
       harness/       copy of the harness used for this run
       deliverable/   what the solver hands in
@@ -287,11 +288,17 @@ def run_rollout(
     for source in (task_folder.resolve(), base_harness.resolve()):
         if run_dir.is_relative_to(source):
             raise ValueError(f"run_dir must not be inside {source}")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    if any(run_dir.iterdir()):
+    # Looked at before it is made: a process left by an earlier attempt here could create its
+    # own old directory inside a run_dir that exists, but cannot create run_dir.
+    if run_dir.exists() and any(run_dir.iterdir()):
         raise FileExistsError(f"run directory is not empty: {run_dir}")
+    run_dir.mkdir(parents=True, exist_ok=True)
 
-    work = run_dir / "work"
+    # The sandbox grants writing by path, and a process may survive the run (see sandbox.py).
+    # So the solver works under a name used only once, renamed to `work` afterwards: what is
+    # left running can then write neither these results nor the next attempt's files, which the
+    # host writes and would follow a planted link out of.
+    work = run_dir / f"work.{secrets.token_hex(8)}"
     work.mkdir()
     (work / ".home").mkdir()
     shutil.copytree(task_folder, work / "task")
@@ -342,7 +349,10 @@ def run_rollout(
     finally:
         # A command the solver started in its own session outlives the process group. This
         # catches ordinary leftovers, not one determined to stay (see sandbox.py).
-        sandbox.kill_leftovers(work)
+        try:
+            sandbox.kill_leftovers(work)
+        finally:
+            work.rename(run_dir / "work")
     if result["status"] == "success":
         reason = None
         if _reports_error(run_dir / "stream.jsonl"):
