@@ -296,8 +296,9 @@ def run_rollout(
 
     # The sandbox grants writing by path, and a process may survive the run (see sandbox.py).
     # So the solver works under a name used only once, renamed to `work` afterwards: what is
-    # left running can then write neither these results nor the next attempt's files, which the
-    # host writes and would follow a planted link out of.
+    # left running can then create nothing among these results, and cannot touch the next
+    # attempt's files, which the host writes and would follow a planted link out of. (Files it
+    # already has open in this attempt it can still write to.)
     work = run_dir / f"work.{secrets.token_hex(8)}"
     work.mkdir()
     (work / ".home").mkdir()

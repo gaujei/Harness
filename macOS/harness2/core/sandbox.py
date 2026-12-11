@@ -181,6 +181,13 @@ def _run_mark(work: Path | str) -> str:
     return f"harness2.run.{digest[:32]}"
 
 
+# The only devices a solver may open. Everything else under /dev is closed to it, above all the
+# terminals: they belong to the user, so it could otherwise read what is typed into any of
+# them, passwords included. /dev/tty is left out for the same reason. /dev/fd only reaches the
+# files a process already has open.
+SOLVER_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper")
+
+
 def solver_profile(
     work: Path | str,
     *,
@@ -194,7 +201,8 @@ def solver_profile(
     `work`. It has no network apart from outgoing connections to `local_ports` on this
     machine, and `serve_ports`, on which it may also listen (for a server of its own). It cannot look up any system service: such services act outside the sandbox and
     would hand it the clipboard, keychain items or preference files it cannot read itself.
-    Apple Events, opening applications and creating launchd jobs are denied as well. It can
+    Apple Events, opening applications and creating launchd jobs are denied as well. Of the
+    devices it can open only `SOLVER_DEVICES`. It can
     signal and inspect only processes in its own sandbox, so it cannot stop other programs or
     read the host's environment. Other places, such as /private/tmp, stay readable, and so
     does the home of another account kept outside /Users.
@@ -206,10 +214,13 @@ def solver_profile(
         for port in serve_ports
         for operation in ("network-bind", "network-inbound")
     ]
+    devices = " ".join(f"(literal {_quote(d)})" for d in SOLVER_DEVICES)
     rules = [
         "(deny file-read-data " + " ".join(f"(subpath {_quote(p)})" for p in hidden) + ")",
         # Later rules win, so this re-opens `work` even when it is under a hidden directory.
         f"(allow file-read-data (subpath {_quote(Path(work).resolve())}))",
+        '(deny file-read-data file-write* file-ioctl (subpath "/dev"))',
+        f'(allow file-read-data file-write* file-ioctl {devices} (subpath "/dev/fd"))',
         "(deny network*)",
         *(
             f'(allow network-outbound (remote ip "localhost:{int(p)}"))'
