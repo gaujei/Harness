@@ -340,7 +340,8 @@ def run_rollout(
             stdout_name="stream.jsonl",
         )
     finally:
-        # A command the solver started in its own session outlives the process group.
+        # A command the solver started in its own session outlives the process group. This
+        # catches ordinary leftovers, not one determined to stay (see sandbox.py).
         sandbox.kill_leftovers(work)
     if result["status"] == "success":
         reason = None

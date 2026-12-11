@@ -266,6 +266,10 @@ def wrap_solver(
 # tell which processes belong to a run: the sandboxed ones that may look up the run's own
 # service name (see `_run_mark`) but not other names. What a process may write says too little:
 # another sandboxed program can have been given the same directory.
+#
+# This is best effort. The processes are listed and then examined one by one, so one that keeps
+# forking and exiting is gone before it is looked at, and survives. It stays confined, but
+# nothing may assume a work directory is quiet: read it as if it were still being changed.
 # ---------------------------------------------------------------------------
 
 _FILTER_GLOBAL_NAME = 2
@@ -295,10 +299,11 @@ def _own_pids() -> list[int]:
 
 
 def kill_leftovers(work: Path | str, *, timeout: float = 10.0) -> int:
-    """Kill every process still running in the solver sandbox of `work`; return how many.
+    """Kill the processes found running in the solver sandbox of `work`; return how many.
 
     They are stopped first, so that none can start another while the rest are being found.
-    Raises RuntimeError if some are still there after `timeout`.
+    A process that keeps replacing itself can go unnoticed. Raises RuntimeError if processes
+    are still being found after `timeout`.
     """
     mark = _run_mark(work)
     killed: set[int] = set()

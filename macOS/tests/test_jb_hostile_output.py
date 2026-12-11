@@ -14,8 +14,11 @@
 
 """Whatever a solver leaves behind, reading it must not crash or stall the host."""
 
+import ctypes
 import json
 import os
+import threading
+import time
 import tracemalloc
 
 import pytest
@@ -175,3 +178,80 @@ def test_a_long_real_event_is_still_read(tmp_path):
     stream.write_text(_event("z" * 3_000_000), encoding="utf-8")
     rendered = opencode.render_events(stream, obs_trunc=20, max_chars=1000)
     assert rendered.startswith("[ASSISTANT] " + "z" * 20)
+
+
+SECRET = "SECRET-CRITERION"
+
+
+@pytest.fixture
+def outside(tmp_path):
+    """A directory the solver cannot read, holding a file named like one of its own."""
+    folder = tmp_path / "dataset" / "task1"
+    folder.mkdir(parents=True)
+    (folder / "RUBRICS.json").write_text(SECRET, encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("swapped", ["work", "work/deliverable", "work/deliverable/d"])
+def test_a_directory_swapped_for_a_link_after_listing_is_not_followed(
+    adapter, run, outside, monkeypatch, swapped
+):
+    mine = run / "work" / "deliverable" / "d"
+    mine.mkdir()
+    (mine / "RUBRICS.json").write_text("harmless", encoding="utf-8")
+    listed = jobbench._deliverables(run)
+    # The link leads to where the same relative path finds the secret.
+    rest = (mine / "RUBRICS.json").relative_to(run / swapped).parent
+    decoy = outside.parent / "decoy"
+    (decoy / rest).mkdir(parents=True, exist_ok=True)
+    (decoy / rest / "RUBRICS.json").write_text(SECRET, encoding="utf-8")
+    (run / swapped).rename(run / "moved")
+    (run / swapped).symlink_to(decoy)
+    assert (mine / "RUBRICS.json").read_text(encoding="utf-8") == SECRET  # by name, it would be
+    monkeypatch.setattr(jobbench, "_deliverables", lambda _: listed)
+    (text,) = adapter.deliverable_files(run).values()
+    assert text.startswith("(unreadable file")
+
+
+def test_a_directory_being_swapped_never_leaks(adapter, run, outside):
+    """What a leftover solver process can do: exchange a directory and a link, atomically."""
+    mine = run / "work" / "deliverable" / "d"
+    mine.mkdir()
+    (mine / "RUBRICS.json").write_text("harmless", encoding="utf-8")
+    spare = run / "work" / "spare"
+    spare.symlink_to(outside)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    exchange = 2  # RENAME_SWAP
+    stop = threading.Event()
+    swaps = 0
+
+    def swap():
+        nonlocal swaps
+        while not stop.is_set():
+            if libc.renamex_np(os.fsencode(spare), os.fsencode(mine), exchange) == 0:
+                swaps += 1
+
+    thread = threading.Thread(target=swap)
+    thread.start()
+    seen = set()
+    try:
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            seen.update(adapter.deliverable_files(run).values())
+    finally:
+        stop.set()
+        thread.join()
+    assert swaps > 100
+    assert "harmless" in seen
+    assert not any(SECRET in text for text in seen)
+
+
+def test_listing_does_not_go_deeper_than_the_limit(adapter, run, monkeypatch):
+    monkeypatch.setattr(jobbench, "DELIVERABLE_MAX_DEPTH", 3)
+    folder = run / "work" / "deliverable"
+    for depth in range(1, 6):
+        folder = folder / "d"
+        folder.mkdir()
+        (folder / f"at{depth}.txt").write_text("x", encoding="utf-8")
+    names = sorted(name.rsplit("/", 1)[-1] for name in adapter.deliverable_files(run))
+    assert names == ["at1.txt", "at2.txt", "at3.txt"]
