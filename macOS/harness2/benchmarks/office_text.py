@@ -129,26 +129,27 @@ def _paragraphs(archive: _Archive, name: str, out: _Output) -> None:
 
 def _shared_strings(archive: _Archive) -> list[str]:
     strings: list[str] = []
-    current: list[str] = []
+    item: list[str] | None = None  # the pieces of the <si> being read
     inside = False
 
     def start(tag: str, attrs: dict) -> None:
-        nonlocal inside
+        nonlocal item, inside
         if tag == "si":
-            current.clear()
+            item = []
         elif tag == "t":
             inside = True
 
     def end(tag: str) -> None:
-        nonlocal inside
+        nonlocal item, inside
         if tag == "t":
             inside = False
-        elif tag == "si":
-            strings.append("".join(current))
+        elif tag == "si" and item is not None:
+            strings.append("".join(item))
+            item = None  # joined once, however many end tags follow
 
     def text(data: str) -> None:
-        if inside:
-            current.append(data)
+        if inside and item is not None:
+            item.append(data)
 
     if "xl/sharedStrings.xml" in archive:
         archive.parse("xl/sharedStrings.xml", start, end, text)
@@ -198,45 +199,45 @@ def _ordered_parts(
 
 def _sheet(archive: _Archive, name: str, strings: list[str], out: _Output) -> None:
     """One line per row: `A1: value`, with the formula after it when there is one."""
-    cell: dict[str, str] = {}
-    pieces: list[str] = []  # text arrives in pieces, possibly one character at a time
+    attributes: dict[str, str] = {}
+    # The pieces of the <c> being read, by child element. Text can arrive one character at a
+    # time and an element can repeat, so they are joined only once, when the cell ends.
+    cell: dict[str, list[str]] | None = None
     collecting = ""
     row_has_cells = False
 
     def start(tag: str, attrs: dict) -> None:
-        nonlocal collecting
+        nonlocal attributes, cell, collecting
         if tag == "c":
-            cell.clear()
-            cell.update(ref=attrs.get("r", "?"), type=attrs.get("t", ""), v="", f="", t="")
-        elif tag in ("v", "f", "t") and cell:
+            attributes, cell, collecting = attrs, {"v": [], "f": [], "t": []}, ""
+        elif cell is not None and tag in cell:
             collecting = tag
-            pieces.clear()
 
     def end(tag: str) -> None:
-        nonlocal collecting, row_has_cells
+        nonlocal cell, collecting, row_has_cells
         if tag == collecting:
-            cell[tag] += "".join(pieces)
-            pieces.clear()
             collecting = ""
-        elif tag == "c" and cell:
-            value = cell["v"] or cell["t"]
+        elif tag == "c" and cell is not None:
+            joined = {key: "".join(pieces) for key, pieces in cell.items()}
+            cell, collecting = None, ""
+            value = joined["v"] or joined["t"]
             # The length first: converting a very long run of digits is itself slow.
-            if cell["type"] == "s" and len(value) < 10 and value.isdecimal() and (
+            if attributes.get("t") == "s" and len(value) < 10 and value.isdecimal() and (
                 int(value) < len(strings)
             ):
                 value = strings[int(value)]
-            formula = f" (={cell['f']})" if cell["f"] else ""
+            formula = f" (={joined['f']})" if joined["f"] else ""
             if value or formula:
-                out.add(("\t" if row_has_cells else "") + f"{cell['ref']}: {value}{formula}")
+                separator = "\t" if row_has_cells else ""
+                out.add(f"{separator}{attributes.get('r', '?')}: {value}{formula}")
                 row_has_cells = True
-            cell.clear()
         elif tag == "row" and row_has_cells:
             out.add("\n")
             row_has_cells = False
 
     def text(data: str) -> None:
-        if collecting:
-            pieces.append(data)
+        if cell is not None and collecting:
+            cell[collecting].append(data)
 
     archive.parse(name, start, end, text)
 

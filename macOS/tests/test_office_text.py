@@ -197,6 +197,38 @@ def test_broken_files_raise_value_error(data):
         extract(data, ".docx", 1000)
 
 
+def _one_sheet(cells: str, shared: str = "") -> bytes:
+    parts = {
+        "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData><row>{cells}</row>"
+        "</sheetData></worksheet>"
+    }
+    if shared:
+        parts["xl/sharedStrings.xml"] = f"<sst {S}>{shared}</sst>"
+    return _workbook(
+        '<sheet name="a" r:id="rId1"/>',
+        '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>',
+        parts,
+    )
+
+
+@pytest.mark.parametrize("tag", ["v", "f", "t"])
+def test_an_element_repeated_in_one_cell_is_read_quickly(tag):
+    data = _one_sheet('<c r="A1">' + f"<{tag}>x</{tag}>" * 800_000 + "</c>")
+    started = time.monotonic()
+    text, truncated = extract(data, ".xlsx", 1000)
+    assert time.monotonic() - started < 3
+    assert (len(text), truncated) == (1000, True)
+
+
+def test_nested_shared_strings_are_joined_once():
+    nested = "<si>" * 20_000 + "<t>" + "y" * 1_000_000 + "</t>" + "</si>" * 20_000
+    data = _one_sheet('<c r="A1" t="s"><v>0</v></c>', nested)
+    started = time.monotonic()
+    text, _ = extract(data, ".xlsx", 1000)
+    assert time.monotonic() - started < 3
+    assert text.startswith("## Sheet: a\nA1: yyy")
+
+
 def test_deliverables_show_office_text_and_describe_what_cannot_be_read(tmp_path, monkeypatch):
     folder = tmp_path / "work" / "deliverable"
     folder.mkdir(parents=True)
