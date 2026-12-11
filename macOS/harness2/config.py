@@ -121,7 +121,16 @@ PROPOSER_CONCURRENCY = 2
 
 # Local endpoint settings (overridable via environment variables)
 LOCAL_BASE_URL = env("HARNESS2_LOCAL_BASE_URL", "http://127.0.0.1:1234/v1")
+# The judge's OpenAI-compatible endpoint; the local one unless set.
+JUDGE_BASE_URL = env("HARNESS2_JUDGE_BASE_URL", LOCAL_BASE_URL)
+JUDGE_API_KEY = env("HARNESS2_JUDGE_API_KEY", "")
+JB_JUDGE_REASONING_EFFORT = "low"
 OPENCODE_BIN = env("HARNESS2_OPENCODE_BIN", "") or shutil.which("opencode") or "opencode"
+
+
+def jb_judge_python() -> Path:
+    """The Python that runs JobBench's judge; it needs the judge's dependencies."""
+    return Path(env("HARNESS2_JB_JUDGE_PYTHON", "") or jb_repo() / ".venv" / "bin" / "python")
 
 
 def provider_keys(model: str) -> list[str]:

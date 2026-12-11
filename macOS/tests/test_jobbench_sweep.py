@@ -74,13 +74,12 @@ def test_adapter_has_what_core_reads(adapter):
     prompts = adapter.prompts_for(TASK)
     assert prompts.work == adapter.spec.prompts.work
     assert "PROFESSION LENS" in prompts.domain_guidance
-    # `score` is the one part of the contract that is still missing.
     missing = [
         name
         for name in vars(BenchmarkAdapter)
         if not name.startswith("_") and not hasattr(adapter, name)
     ]
-    assert missing == ["score"]
+    assert missing == []
 
 
 @pytest.mark.parametrize(

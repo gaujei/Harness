@@ -16,7 +16,7 @@
 
 macOS port (BENCH-B): needs the upstream `dataset/` tree, which is not in this repo. Rollouts
 run through `jb_opencode_runner`. The core sweep can drive this adapter (rollouts and
-selection). It has no rubric `score` yet, so results cannot be judged, and the `harness2`
+selection), and `score` grades a run with JobBench's judge (see `jb_judge`). The `harness2`
 command line does not offer `--bench jb` yet.
 """
 
@@ -39,7 +39,7 @@ from ..core import runmark
 from ..core.spec import BenchPrompts, BenchSpec, ChannelSpec, resolve_channel_model
 from ..substrate.base import Install, Launcher, RunRequest
 from ..substrate.opencode import OpencodeSubstrate, render_events
-from . import office_text
+from . import jb_judge, office_text
 from .jb_prompts import jobbench_prompts
 from .tasks import discover_jb
 
@@ -156,6 +156,34 @@ def _read_deliverable(run_dir: Path, path: Path) -> str:
     if len(data) > DELIVERABLE_MAX_BYTES:
         text += f"\n(truncated; {info.st_size} bytes in total)"
     return text
+
+
+def _copy_deliverables(run_dir: Path, destination: Path) -> str:
+    """Copy the deliverables into `destination`, following no link; return their digest.
+
+    A file over OFFICE_MAX_BYTES is replaced by a note saying so: cut short, an Office file
+    could not be opened at all.
+    """
+    root = run_dir / "work" / "deliverable"
+    digest = hashlib.sha256()
+    for path in _deliverables(run_dir)[:DELIVERABLE_MAX_FILES]:
+        try:
+            fd = _open_in_run(run_dir, path.relative_to(run_dir).parts, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    continue
+                data = stream.read(OFFICE_MAX_BYTES + 1)
+        except OSError:
+            continue
+        name = path.relative_to(root)
+        if len(data) > OFFICE_MAX_BYTES:
+            name = name.with_name(name.name[:100] + ".too-large.txt")
+            data = f"(file over {OFFICE_MAX_BYTES} bytes, not shown)".encode()
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        digest.update(os.fsencode(name) + b"\0" + hashlib.sha256(data).digest())
+    return digest.hexdigest()
 
 
 def _short_name(name: str) -> str:
@@ -394,6 +422,43 @@ class JobBenchAdapter:
     def deliverable_text(self, run_dir: Path) -> str:
         files = self.deliverable_files(run_dir)
         return "\n\n".join(f"### {name}\n{text}" for name, text in files.items())
+
+    def score(self, run_dir: Path, task_id: str) -> dict | None:
+        """Judge one run. None means the judge failed, which is not a zero.
+
+        The judge's report is kept under the runs directory and reused as long as the
+        deliverables, the rubrics and the judge model stay the same.
+        """
+        run_dir = Path(run_dir)
+        rubrics = self._task_folder(task_id).parent / "RUBRICS.json"
+        if not rubrics.is_file():
+            log.warning("no rubrics for %s: %s", task_id, rubrics)
+            return None
+        if not self.delivered(run_dir):
+            return jb_judge.no_output_score(rubrics)
+        with tempfile.TemporaryDirectory(prefix="jb-judge-") as scratch:
+            output = Path(scratch).resolve() / "output"
+            output.mkdir()
+            inputs = hashlib.sha256()
+            for part in (_copy_deliverables(run_dir, output), jb_judge.model_id()):
+                inputs.update(part.encode() + b"\0")
+            inputs.update(rubrics.read_bytes())
+            reports = self._runs_root.resolve() / ".judge" / run_dir.name
+            reports.mkdir(parents=True, exist_ok=True)
+            details = reports / f"{inputs.hexdigest()[:32]}.json"
+            # Several selections may have chosen this run: judge it once.
+            with open(details.with_suffix(".owner"), "w", encoding="utf-8") as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                got = jb_judge.read_details(details)
+                if got is None:
+                    reason = jb_judge.unavailable()
+                    if reason:
+                        log.warning("not judged: %s", reason)
+                        return None
+                    if not jb_judge.run(output, rubrics.resolve(), details, run_dir.name):
+                        return None
+                    got = jb_judge.read_details(details)
+        return jb_judge.parse_details(got) if got is not None else None
 
     def create_launcher(self, install: Install) -> Launcher:
         """Create a launcher for JobBench."""

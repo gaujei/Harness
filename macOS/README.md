@@ -105,6 +105,12 @@ OUT=runs/sweep
 | `HARNESS2_LOCAL_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio 端點 |
 | `HARNESS2_IMPROVER_MODEL` | （空） | proposer 使用的模型 ID，例如 `lmstudio-community/qwen3.6-35b-a3b-mlx` |
 | `HARNESS2_OPENCODE_BIN` | `opencode`（從 PATH 找） | OpenCode 執行檔路徑 |
+| `HARNESS2_JUDGE_MODEL` | （空） | JobBench 評審模型 ID；沒設定就不評分 |
+| `HARNESS2_JUDGE_BASE_URL` | 同 `HARNESS2_LOCAL_BASE_URL` | 評審的 OpenAI 相容端點。指向別台主機時，交付物和評分標準會傳過去 |
+| `HARNESS2_JUDGE_API_KEY` | （空） | 評審端點的金鑰；端點在本機時不需要 |
+| `HARNESS2_JB_JUDGE_PYTHON` | `dependencies/job-bench-eval/.venv/bin/python` | 執行 JobBench 官方評審程式的 Python |
+
+JobBench 的評分使用官方的 `eval/judge.py`（放在 `dependencies/job-bench-eval/`，本 repo 不附），它需要 `openai`、`pandas`、`openpyxl`、`mammoth`、`pdfplumber`、`python-pptx`。目前只能由程式呼叫 `JobBenchAdapter.score()`，指令列尚未接上。
 
 ## 測試
 
