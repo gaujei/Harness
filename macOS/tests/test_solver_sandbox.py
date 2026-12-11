@@ -264,3 +264,56 @@ def test_solver_can_use_the_devices_programs_need(tmp_path):
     done = _in_sandbox(tmp_path, code)
     assert (done.returncode, done.stdout.strip()) == (0, "through-fd"), done.stderr
 
+
+# Opens a connection to a driver and closes it again; nothing is sent to it.
+_OPEN_DRIVER = """
+import ctypes, sys
+io = ctypes.CDLL('/System/Library/Frameworks/IOKit.framework/IOKit')
+io.IOServiceMatching.restype = ctypes.c_void_p
+io.IOServiceMatching.argtypes = [ctypes.c_char_p]
+io.IOServiceGetMatchingService.restype = ctypes.c_uint
+io.IOServiceGetMatchingService.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+io.IOServiceOpen.argtypes = [ctypes.c_uint] * 3 + [ctypes.POINTER(ctypes.c_uint)]
+me = ctypes.c_uint.in_dll(ctypes.CDLL(None), 'mach_task_self_').value
+for name, kind in (('IOHIDSystem', 1), ('IOSurfaceRoot', 0)):
+    service = io.IOServiceGetMatchingService(0, io.IOServiceMatching(name.encode()))
+    connection = ctypes.c_uint(0)
+    if not service:
+        print(name, 'absent')
+    elif io.IOServiceOpen(service, me, kind, ctypes.byref(connection)):
+        print(name, 'refused')
+    else:
+        io.IOServiceClose(connection.value)
+        print(name, 'opened')
+"""
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_cannot_open_hardware_drivers(tmp_path):
+    outside = subprocess.run(
+        [sys.executable, "-I", "-c", _OPEN_DRIVER], capture_output=True, text=True, timeout=30
+    )
+    reachable = [line.split()[0] for line in outside.stdout.splitlines() if "opened" in line]
+    if not reachable:
+        pytest.skip(f"no driver can be opened here even without a sandbox: {outside.stdout!r}")
+    done = _in_sandbox(tmp_path, _OPEN_DRIVER)
+    assert done.returncode == 0, done.stderr
+    results = dict(line.split() for line in done.stdout.splitlines())
+    assert all(results[name] != "opened" for name in reachable), results
+
+
+@pytest.mark.skipif(not Path(sandbox.SANDBOX_EXEC).is_file(), reason="needs sandbox-exec")
+def test_solver_may_not_reach_drivers_by_any_route(tmp_path):
+    # Asks the kernel what is allowed, so that nothing is sent to a real driver.
+    code = (
+        "import ctypes, os, sys\n"
+        "check = ctypes.CDLL(None).sandbox_check\n"
+        "check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]\n"
+        "for operation in sys.argv[1:]:\n"
+        "    print(operation, check(os.getpid(), operation.encode(), 0))\n"
+    )
+    operations = ["iokit-open-user-client", "iokit-open-service", "iokit-set-properties"]
+    done = _in_sandbox(tmp_path, code, *operations)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [f"{operation} 1" for operation in operations]
+
