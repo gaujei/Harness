@@ -202,7 +202,8 @@ def solver_profile(
     machine, and `serve_ports`, on which it may also listen (for a server of its own). It cannot look up any system service: such services act outside the sandbox and
     would hand it the clipboard, keychain items or preference files it cannot read itself.
     Apple Events, opening applications and creating launchd jobs are denied as well. Of the
-    devices it can open only `SOLVER_DEVICES`. It can
+    devices it can open only `SOLVER_DEVICES`, and it cannot connect to hardware drivers
+    through IOKit. It can
     signal and inspect only processes in its own sandbox, so it cannot stop other programs or
     read the host's environment. Other places, such as /private/tmp, stay readable, and so
     does the home of another account kept outside /Users.
@@ -230,6 +231,8 @@ def solver_profile(
         "(deny appleevent-send)",
         "(deny lsopen)",
         "(deny job-creation)",
+        # Drivers, the keyboard's among them. Programs working on files need none of them.
+        "(deny iokit-open*)",
         "(deny user-preference-read)",
         "(deny mach-lookup)",
         # No service has this name, so this grants nothing. It is how `kill_leftovers`
