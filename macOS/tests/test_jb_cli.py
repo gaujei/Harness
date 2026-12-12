@@ -156,3 +156,9 @@ def test_renderer_that_cannot_start_is_not_a_verdict_on_the_file(tmp_path, monke
     monkeypatch.setattr(subprocess, "Popen", refuse)
     with pytest.raises(OSError):
         jb_judge.sqlite_text(path)
+
+
+def test_report_takes_no_dataset(tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        report_cli.main(["--bench", "jb", "--dataset", str(tmp_path), "--output", str(tmp_path)])
+    assert stop.value.code == 2
