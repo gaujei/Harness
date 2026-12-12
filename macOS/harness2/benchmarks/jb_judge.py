@@ -173,7 +173,8 @@ def _rss(pid: int) -> int:
 
 def _supervise(argv, *, env, cwd, max_rss: int, timeout: float, label: str):
     """Run argv, stopping it past `max_rss` bytes resident or `timeout` seconds. Returns
-    (returncode, stdout, stderr), or None if it was stopped or could not start. At most two
+    (returncode, stdout, stderr), or None if it was stopped. Raises OSError if it could not
+    start. At most two
     such programs run at once, the judges and the SQLite renderings together."""
     with _slots:
         try:
@@ -182,8 +183,8 @@ def _supervise(argv, *, env, cwd, max_rss: int, timeout: float, label: str):
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
             )
         except OSError as exc:
-            log.warning("%s did not start: %s", label, exc)
-            return None
+            # Not the file's fault: the caller must not turn this into a verdict on it.
+            raise OSError(f"{label} did not start: {exc}") from exc
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -225,10 +226,14 @@ def run(output_dir: Path, rubrics: Path, details: Path, label: str) -> bool:
         "JUDGE_API_KEY": _api_key(),
         "JUDGE_REASONING_EFFORT": config.JB_JUDGE_REASONING_EFFORT,
     }
-    done = _supervise(
-        argv, env=env, cwd=output_dir, max_rss=MAX_RSS_BYTES, timeout=TIMEOUT,
-        label=f"judge for {label}",
-    )
+    try:
+        done = _supervise(
+            argv, env=env, cwd=output_dir, max_rss=MAX_RSS_BYTES, timeout=TIMEOUT,
+            label=f"judge for {label}",
+        )
+    except OSError as exc:
+        log.warning("%s", exc)
+        return False
     if done is None:
         return False
     if done[0] != 0:
@@ -242,9 +247,10 @@ def run(output_dir: Path, rubrics: Path, details: Path, label: str) -> bool:
 # value size, running time and output are capped.
 _RENDER = r"""
 import sqlite3, sys, time
+from urllib.parse import quote
 path, max_chars = sys.argv[1], int(sys.argv[2])
 parts, size = ["=== Schema ==="], 0
-con = sqlite3.connect("file:" + path + "?mode=ro&immutable=1", uri=True)
+con = sqlite3.connect("file:" + quote(path) + "?mode=ro&immutable=1", uri=True)
 deadline = time.monotonic() + 20
 con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1_000_000)
 con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 100)

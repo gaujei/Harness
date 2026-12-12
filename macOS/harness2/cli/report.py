@@ -15,12 +15,12 @@
 """Render the score report for one cell from cached judged.json rows — read-only.
 
 macOS adaptation notes (CLI-B, simplified port per BENCH-B):
-    - Supported: `--bench demo`. Reads `runs/<ns>/judged.json` written by `harness2.cli.judge`
+    - Supported: `--bench demo` and `--bench jb`. Reads `runs/<ns>/judged.json` written by `harness2.cli.judge`
       for each requested k, prints `core.report.render`, and writes the same text to
       `<output>/report.txt`.
     - Costs and fallback counts come from the sweep's `summary.json` files, read-only. The only
       file written is `report.txt` under the output root; no sweep data is changed.
-    - `--bench jb|wb|lab` are upstream-only and exit with status 2.
+    - `--bench wb|lab` are upstream-only and exit with status 2.
     - Exit status 1 when any requested k has no judged rows.
 
     python3 -m harness2.cli.report --bench demo --k 1,2
@@ -39,7 +39,7 @@ from ..core import report as report_core
 from . import _common as C
 from . import judge as judge_cli
 
-SUPPORTED_BENCH = "demo"
+TITLES = {"demo": "Demo", "jb": "JobBench"}
 _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
 
 
@@ -86,12 +86,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
-    if args.bench != SUPPORTED_BENCH:
-        print(
-            f"--bench {args.bench} is upstream-only on macOS (needs the upstream dataset/ tree); "
-            f"use --bench {SUPPORTED_BENCH}.",
-            file=sys.stderr,
-        )
+    refusal = C.not_supported(args.bench)
+    if refusal:
+        print(refusal, file=sys.stderr)
         return 2
     try:
         ks = _parse_ks(args.k)
@@ -104,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     summaries: list[report_core.Summary] = []
     missing: list[int] = []
     for k in ks:
-        ns_dir = judge_cli.namespace_dir(root, k, args.seed)
+        ns_dir = judge_cli.namespace_dir(root, k, args.seed, args.bench)
         judged = ns_dir / judge_cli.JUDGED
         if not judged.is_file():
             missing.append(k)
@@ -125,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     seed_note = f", seed {args.seed}" if args.seed is not None else ""
-    text = report_core.render(summaries, title=f"Demo sweep{seed_note}", bench=SUPPORTED_BENCH)
+    text = report_core.render(summaries, title=f"{TITLES[args.bench]} sweep{seed_note}", bench=args.bench)
     out = root / "report.txt"
     out.write_text(text + "\n", encoding="utf-8")
     print(text)

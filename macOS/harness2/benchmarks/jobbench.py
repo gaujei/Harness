@@ -16,8 +16,8 @@
 
 macOS port (BENCH-B): needs the upstream `dataset/` tree, which is not in this repo. Rollouts
 run through `jb_opencode_runner`. The core sweep can drive this adapter (rollouts and
-selection), and `score` grades a run with JobBench's judge (see `jb_judge`). The `harness2`
-command line does not offer `--bench jb` yet.
+selection), and `score` grades a run with JobBench's judge (see `jb_judge`). `harness2 run|judge|report
+--bench jb` drive it from the command line.
 """
 
 from __future__ import annotations

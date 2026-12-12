@@ -460,3 +460,25 @@ def test_rendering_and_judging_share_the_two_places(repo, adapter, run_dir, tmp_
     _wide_bomb(run_dir / "work" / "deliverable" / "wide.db", columns=300)
     assert adapter.score(run_dir, TASK) is not None
     assert "wide.db.txt" in calls(repo)[0]["files"]
+
+
+def test_renderer_that_cannot_start_leaves_no_cached_score(repo, adapter, run_dir, monkeypatch):
+    path = run_dir / "work" / "deliverable" / "data.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE t (a INTEGER)")
+    con.commit()
+    con.close()
+    real = jb_judge._supervise
+
+    def refuse_renderer(argv, **kwargs):
+        if "-c" in argv:
+            raise OSError(24, "Too many open files")
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(jb_judge, "_supervise", refuse_renderer)
+    assert adapter.score(run_dir, TASK) is None
+    assert calls(repo) == []  # the judge was never asked
+    reports = list((adapter._runs_root / ".judge" / run_dir.name).glob("*.json"))
+    assert reports == []
+    monkeypatch.setattr(jb_judge, "_supervise", real)
+    assert adapter.score(run_dir, TASK) is not None  # a later try is not stuck on a zero

@@ -87,9 +87,9 @@ OUT=runs/sweep
 | 指令 | 狀態 | 說明 |
 |------|------|------|
 | `demo` | 可用 | 本機帳本 demo，不需模型 |
-| `run` | 可用（僅 `--bench demo`） | 執行 sweep，寫入 `sweep.json` |
-| `judge` | 可用（僅 `--bench demo`） | 評分被選中的結果（或 `--bases` 評分參考結果） |
-| `report` | 可用（僅 `--bench demo`） | 輸出報告文字 |
+| `run` | 可用（`--bench demo`、`--bench jb`） | 執行 sweep，寫入 `sweep.json`；`jb` 會真的啟動 solver，必須加 `--allow-real-run`（`--dry-run` 不用） |
+| `judge` | 可用（`--bench demo`、`--bench jb`） | 評分被選中的結果（或 `--bases` 評分參考結果） |
+| `report` | 可用（`--bench demo`、`--bench jb`） | 輸出報告文字 |
 | `check-env` | 可用 | 檢查 macOS 版本、Homebrew、Xcode CLT、git |
 | `check` | 可用（僅 `--bench demo`） | 檢查 Python、opencode、`sandbox-exec`、LM Studio；若設定了模型，還檢查該模型是否可用。任一必要項目失敗時回傳 1 |
 | `setup` | 可用（僅 `demo`） | 同 `check` 的檢查，**不安裝任何東西**（demo 不需要安裝） |
@@ -117,7 +117,8 @@ JobBench 的評分使用官方的 `eval/judge.py`（放在 `dependencies/job-ben
 - 評審模型讀取交付物時用的記憶體上限是 4 GiB，同時最多跑 2 個評審。
 - 沒有分數（`None`）和 0 分不同：評審失敗、環境不齊、任務根本沒跑起來都是沒有分數。
 
-目前只能由程式呼叫 `JobBenchAdapter.score()`，指令列尚未接上。
+指令列：`harness2 run|judge --bench jb --dataset <資料集目錄> --output <目錄>`（`--dataset` 預設是 `dependencies/job-bench-eval/dataset/main`）；`report --bench jb --output <目錄>` 只讀已評分的檔案，不需要資料集，也沒有 `--dataset`。
+`run` 沒加 `--allow-real-run` 會拒絕執行；找不到資料集回傳 3；`judge` 沒有分數的列會記成錯誤並回傳 1。
 
 ## 測試
 
