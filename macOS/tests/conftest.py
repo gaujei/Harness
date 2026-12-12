@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from harness2 import config
+
 _FAKE_OPENCODE_PATH = str(Path(__file__).parent / "fixtures" / "fake_opencode.py")
 
 
@@ -311,4 +313,4 @@ def sample_summary():
 @pytest.fixture(autouse=True)
 def _no_solver_venv(monkeypatch, tmp_path):
     """A developer's dependencies/jb-solver-venv must not change what the tests run."""
-    monkeypatch.setenv("HARNESS2_JB_SOLVER_VENV", str(tmp_path / "no-solver-venv"))
+    monkeypatch.setattr(config, "jb_solver_venv", lambda: tmp_path / "no-solver-venv")

@@ -36,7 +36,7 @@ def make_venv(at: Path) -> Path:
 
 
 def use(monkeypatch, path: Path) -> None:
-    monkeypatch.setenv("HARNESS2_JB_SOLVER_VENV", str(path))
+    monkeypatch.setattr(config, "jb_solver_venv", lambda: path)
 
 
 def test_without_a_virtualenv_there_is_none(tmp_path, monkeypatch):
@@ -65,6 +65,20 @@ def test_a_virtualenv_that_would_open_something_private_is_refused(tmp_path, mon
     use(monkeypatch, venv)
     with pytest.raises(ValueError, match="virtualenv"):
         runner._solver_venv([private])
+
+
+def test_the_place_cannot_be_redirected(monkeypatch, tmp_path):
+    monkeypatch.undo()  # the real location, not the suite's stand-in
+    monkeypatch.setenv("HARNESS2_JB_SOLVER_VENV", str(tmp_path))
+    assert config.jb_solver_venv() == config.DEPENDENCIES / "jb-solver-venv"
+
+
+def test_a_linked_virtualenv_is_refused(tmp_path, monkeypatch):
+    make_venv(tmp_path / "elsewhere")
+    (tmp_path / "link").symlink_to(tmp_path / "elsewhere")
+    use(monkeypatch, tmp_path / "link")
+    with pytest.raises(ValueError, match="symbolic link"):
+        runner._solver_venv([])
 
 
 @needs_sandbox

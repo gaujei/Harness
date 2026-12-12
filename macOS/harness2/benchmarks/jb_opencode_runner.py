@@ -232,6 +232,9 @@ def _solver_venv(private: Iterable[Path]) -> Path | None:
     venv = config.jb_solver_venv()
     if not (venv / "pyvenv.cfg").is_file():
         return None
+    # A link would open whatever it leads to.
+    if venv.is_symlink():
+        raise ValueError(f"the solver's virtualenv {venv} must not be a symbolic link")
     venv = venv.resolve()
     for hidden in [*sandbox.private_roots(), *(Path(p).resolve() for p in private)]:
         if hidden.is_relative_to(venv):
