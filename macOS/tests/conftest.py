@@ -306,3 +306,9 @@ def sample_summary():
             {"name": "improver", "usd": 0.2},
         ],
     }
+
+
+@pytest.fixture(autouse=True)
+def _no_solver_venv(monkeypatch, tmp_path):
+    """A developer's dependencies/jb-solver-venv must not change what the tests run."""
+    monkeypatch.setenv("HARNESS2_JB_SOLVER_VENV", str(tmp_path / "no-solver-venv"))

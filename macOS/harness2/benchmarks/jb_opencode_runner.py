@@ -71,6 +71,7 @@ import os
 import random
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import sys
@@ -222,6 +223,25 @@ exit $status
 """
 
 
+def _solver_venv(private: Iterable[Path]) -> Path | None:
+    """The virtualenv of document libraries to open to the solver, or None without one.
+
+    It is read back into the solver's view although it lies under a hidden directory, so one
+    that would take anything private with it is refused.
+    """
+    venv = config.jb_solver_venv()
+    if not (venv / "pyvenv.cfg").is_file():
+        return None
+    venv = venv.resolve()
+    for hidden in [*sandbox.private_roots(), *(Path(p).resolve() for p in private)]:
+        if hidden.is_relative_to(venv):
+            raise ValueError(f"the solver's virtualenv {venv} contains {hidden}")
+    for hidden in (Path(p).resolve() for p in private):
+        if venv.is_relative_to(hidden):
+            raise ValueError(f"the solver's virtualenv {venv} is inside {hidden}")
+    return venv
+
+
 def _free_port() -> int:
     """A port in `SERVE_PORTS` that is free now, picked at random so runs rarely collide."""
     for port in random.sample(SERVE_PORTS, len(SERVE_PORTS)):
@@ -327,14 +347,24 @@ def run_rollout(
             "XDG_STATE_HOME": str(work / ".ocstate"),
         }
     )
+    # The task's directory holds its rubric next to the task folder.
+    hidden = [task_folder.resolve().parent, run_dir, *private]
+    venv = _solver_venv(hidden)
+    if venv is not None:
+        extra_env["VIRTUAL_ENV"] = str(venv)
+        extra_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+        # A login shell rebuilds PATH from the system's files; these are read after them.
+        line = f"export PATH={shlex.quote(str(venv / 'bin'))}:\"$PATH\"\n"
+        for profile in (".zprofile", ".bash_profile", ".profile"):
+            (work / ".home" / profile).write_text(line, encoding="utf-8")
     argv, env = sandbox.wrap_solver(
         argv,
         work,
         extra_env,
         local_ports=[port],
         serve_ports=[server_port],
-        # The task's directory holds its rubric next to the task folder.
-        private=[task_folder.resolve().parent, run_dir, *private],
+        private=hidden,
+        readable=[] if venv is None else [venv],
     )
     try:
         result = run_bounded(
