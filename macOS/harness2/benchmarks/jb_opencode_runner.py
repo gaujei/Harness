@@ -232,10 +232,12 @@ def _solver_venv(private: Iterable[Path]) -> Path | None:
     venv = config.jb_solver_venv()
     if not (venv / "pyvenv.cfg").is_file():
         return None
-    # A link would open whatever it leads to.
-    if venv.is_symlink():
-        raise ValueError(f"the solver's virtualenv {venv} must not be a symbolic link")
-    venv = venv.resolve()
+    # A link would open whatever it leads to, whether it is the directory or one above it
+    # inside the project. (How the project itself was reached does not matter.)
+    real = venv.resolve()
+    if real != config.ROOT.resolve() / venv.relative_to(config.ROOT):
+        raise ValueError(f"the solver's virtualenv {venv} is reached through a symbolic link")
+    venv = real
     for hidden in [*sandbox.private_roots(), *(Path(p).resolve() for p in private)]:
         if hidden.is_relative_to(venv):
             raise ValueError(f"the solver's virtualenv {venv} contains {hidden}")

@@ -117,7 +117,7 @@ JobBench 的評分使用官方的 `eval/judge.py`（放在 `dependencies/job-ben
 - 評審模型讀取交付物時用的記憶體上限是 4 GiB，同時最多跑 2 個評審。
 - 沒有分數（`None`）和 0 分不同：評審失敗、環境不齊、任務根本沒跑起來都是沒有分數。
 
-**solver 的文件套件**：題目多半要交 Excel、Word、PDF，沙箱裡的 solver 不能自己安裝套件。建一個獨立的虛擬環境（位置固定為 `dependencies/jb-solver-venv`，不能是符號連結）：
+**solver 的文件套件**：題目多半要交 Excel、Word、PDF，沙箱裡的 solver 不能自己安裝套件。建一個獨立的虛擬環境（位置固定為 `dependencies/jb-solver-venv`，它和專案內的上層目錄都不能是符號連結）：
 
 ```bash
 python3.13 -m venv dependencies/jb-solver-venv

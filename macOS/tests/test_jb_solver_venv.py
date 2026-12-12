@@ -35,18 +35,20 @@ def make_venv(at: Path) -> Path:
     return at.resolve()
 
 
-def use(monkeypatch, path: Path) -> None:
+def use(monkeypatch, root: Path, path: Path) -> None:
+    """Make `root` the project and put the virtualenv's place at `path` inside it."""
+    monkeypatch.setattr(config, "ROOT", root)
     monkeypatch.setattr(config, "jb_solver_venv", lambda: path)
 
 
 def test_without_a_virtualenv_there_is_none(tmp_path, monkeypatch):
-    use(monkeypatch, tmp_path)  # a directory, but no pyvenv.cfg
+    use(monkeypatch, tmp_path, tmp_path)  # a directory, but no pyvenv.cfg
     assert runner._solver_venv([]) is None
 
 
 def test_a_virtualenv_is_found(tmp_path, monkeypatch):
     venv = make_venv(tmp_path / "venv")
-    use(monkeypatch, venv)
+    use(monkeypatch, tmp_path, venv)
     assert runner._solver_venv([tmp_path / "dataset"]) == venv
 
 
@@ -62,7 +64,7 @@ def test_a_virtualenv_that_would_open_something_private_is_refused(tmp_path, mon
         venv = make_venv(tmp_path / "home")
         monkeypatch.setattr(sandbox, "private_roots", lambda: [venv])
         private = tmp_path / "dataset"
-    use(monkeypatch, venv)
+    use(monkeypatch, tmp_path, venv)
     with pytest.raises(ValueError, match="virtualenv"):
         runner._solver_venv([private])
 
@@ -73,12 +75,26 @@ def test_the_place_cannot_be_redirected(monkeypatch, tmp_path):
     assert config.jb_solver_venv() == config.DEPENDENCIES / "jb-solver-venv"
 
 
-def test_a_linked_virtualenv_is_refused(tmp_path, monkeypatch):
-    make_venv(tmp_path / "elsewhere")
-    (tmp_path / "link").symlink_to(tmp_path / "elsewhere")
-    use(monkeypatch, tmp_path / "link")
+@pytest.mark.parametrize("linked", ["itself", "parent"])
+def test_a_linked_virtualenv_is_refused(tmp_path, monkeypatch, linked):
+    make_venv(tmp_path / "elsewhere" / "venv")
+    project = tmp_path / "project"
+    project.mkdir()
+    if linked == "itself":
+        (project / "dependencies").mkdir()
+        (project / "dependencies" / "venv").symlink_to(tmp_path / "elsewhere" / "venv")
+    else:
+        (project / "dependencies").symlink_to(tmp_path / "elsewhere")
+    use(monkeypatch, project, project / "dependencies" / "venv")
     with pytest.raises(ValueError, match="symbolic link"):
         runner._solver_venv([])
+
+
+def test_a_project_reached_through_a_link_is_fine(tmp_path, monkeypatch):
+    venv = make_venv(tmp_path / "project" / "dependencies" / "venv")
+    (tmp_path / "alias").symlink_to(tmp_path / "project")
+    use(monkeypatch, tmp_path / "alias", tmp_path / "alias" / "dependencies" / "venv")
+    assert runner._solver_venv([]) == venv
 
 
 @needs_sandbox
