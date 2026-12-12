@@ -223,6 +223,14 @@ exit $status
 """
 
 
+def _within(path: Path, folder: Path) -> bool:
+    """Whether `path` is `folder` or lies under it. By file identity, not spelling: the
+    filesystem ignores case, so one directory has many names."""
+    if not folder.exists():
+        return path.is_relative_to(folder)
+    return any(p.exists() and os.path.samefile(p, folder) for p in (path, *path.parents))
+
+
 def _solver_venv(private: Iterable[Path]) -> Path | None:
     """The virtualenv of document libraries to open to the solver, or None without one.
 
@@ -239,10 +247,10 @@ def _solver_venv(private: Iterable[Path]) -> Path | None:
         raise ValueError(f"the solver's virtualenv {venv} is reached through a symbolic link")
     venv = real
     for hidden in [*sandbox.private_roots(), *(Path(p).resolve() for p in private)]:
-        if hidden.is_relative_to(venv):
+        if _within(hidden, venv):
             raise ValueError(f"the solver's virtualenv {venv} contains {hidden}")
     for hidden in (Path(p).resolve() for p in private):
-        if venv.is_relative_to(hidden):
+        if _within(venv, hidden):
             raise ValueError(f"the solver's virtualenv {venv} is inside {hidden}")
     return venv
 

@@ -97,6 +97,22 @@ def test_a_project_reached_through_a_link_is_fine(tmp_path, monkeypatch):
     assert runner._solver_venv([]) == venv
 
 
+@pytest.mark.parametrize("layout", ["contains", "inside"])
+def test_overlap_is_seen_through_another_spelling(tmp_path, monkeypatch, layout):
+    if layout == "contains":
+        venv = make_venv(tmp_path / "venv")
+        (venv / "dataset").mkdir()
+        private = tmp_path / "VENV" / "Dataset"
+    else:
+        venv = make_venv(tmp_path / "dataset" / "venv")
+        private = tmp_path / "DATASET"
+    if not private.exists():
+        pytest.skip("this filesystem tells the two spellings apart")
+    use(monkeypatch, tmp_path, venv)
+    with pytest.raises(ValueError, match="virtualenv"):
+        runner._solver_venv([private])
+
+
 @needs_sandbox
 def test_solver_reads_but_cannot_change_the_readable_directory(tmp_path):
     hidden = tmp_path / "hidden"
