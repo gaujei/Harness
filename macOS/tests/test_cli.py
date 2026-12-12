@@ -150,14 +150,14 @@ class TestCLICommands:
         """cli.report.main() refuses upstream-only benches (CLI-B, BENCH-B)."""
         from harness2.cli.report import main
 
-        result = main(["--bench", "jb"])
+        result = main(["--bench", "lab"])
         assert result == 2
 
     def test_judge_main_rejects_upstream_bench(self):
         """cli.judge.main() refuses upstream-only benches (CLI-B, BENCH-B)."""
         from harness2.cli.judge import main
 
-        result = main(["--bench", "jb"])
+        result = main(["--bench", "lab"])
         assert result == 2
 
     def test_setup_main_rejects_upstream_install(self):
@@ -178,7 +178,7 @@ class TestCLICommands:
         """cli.run_sweep.main() refuses upstream-only benches (CLI-A, BENCH-B)."""
         from harness2.cli.run_sweep import main
 
-        result = main(["--bench", "jb"])
+        result = main(["--bench", "lab"])
         assert result == 2
 
 

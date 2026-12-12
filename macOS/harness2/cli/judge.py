@@ -15,11 +15,12 @@
 """Judge the SELECTED run of each finished task in one namespace, and cache the rows.
 
 macOS adaptation notes (CLI-B, simplified port per BENCH-B):
-    - Supported: `--bench demo`. Reads `runs/<ns>/<task>/summary.json` written by
-      `run_sweep`, judges each selected run with `DemoAdapter.score`, and caches the rows in
+    - Supported: `--bench demo` and `--bench jb`. Reads `runs/<ns>/<task>/summary.json` written
+      by `run_sweep`, judges each selected run with the adapter's `score` (for jb, the official
+      JobBench judge: see README, HARNESS2_JUDGE_MODEL), and caches the rows in
       `runs/<ns>/judged.json` (merged per mode, so a later `--mode` run keeps the others).
     - `--bases` judges the reference executions instead and writes `base_judged.json`.
-    - `--bench jb|wb|lab` are upstream-only and exit with status 2.
+    - `--bench wb|lab` are upstream-only and exit with status 2.
     - Exit status 1 when any judged row carries an error.
     - Exit status 3 when no sweep namespace exists under the output root.
 
@@ -35,17 +36,15 @@ from pathlib import Path
 
 from ..core import judge as judge_core
 from ..core.schedule import ns
-from ..demo import DemoAdapter
 from . import _common as C
 
-SUPPORTED_BENCH = "demo"
 JUDGED = "judged.json"
 BASE_JUDGED = "base_judged.json"
 
 
-def namespace_dir(root: Path, k: int, seed: int | None) -> Path:
-    """`run_sweep` keeps every summary under the agg namespace of its (k, seed)."""
-    return Path(root) / "runs" / ns(SUPPORTED_BENCH, "oc", "agg", k, seed=seed)
+def namespace_dir(root: Path, k: int, seed: int | None, bench: str = "demo") -> Path:
+    """`run_sweep` keeps every summary under the agg namespace of its (bench, k, seed)."""
+    return Path(root) / "runs" / ns(bench, "oc", "agg", k, seed=seed)
 
 
 def _row(s: judge_core.Scored) -> dict:
@@ -62,10 +61,10 @@ def _write_merged(path: Path, rows: list[dict], modes: tuple[str, ...]) -> None:
     path.write_text(json.dumps(kept + rows, indent=2, default=str) + "\n", encoding="utf-8")
 
 
-def _load_summaries(adapter: DemoAdapter, ns_dir: Path) -> tuple[list[tuple[str, dict]], list[str]]:
+def _load_summaries(adapter, ns_dir: Path) -> tuple[list[tuple[str, dict]], list[str]]:
     found, missing = [], []
     for task_id in adapter.tasks():
-        path = ns_dir / task_id / "summary.json"
+        path = ns_dir / task_id.replace("/", "__") / "summary.json"
         if not path.is_file():
             missing.append(task_id)
             continue
@@ -74,7 +73,7 @@ def _load_summaries(adapter: DemoAdapter, ns_dir: Path) -> tuple[list[tuple[str,
 
 
 def judge_selected(
-    adapter: DemoAdapter, ns_dir: Path, modes: tuple[str, ...]
+    adapter, ns_dir: Path, modes: tuple[str, ...]
 ) -> tuple[list[judge_core.Scored], list[str]]:
     selections = []
     found, missing = _load_summaries(adapter, ns_dir)
@@ -87,7 +86,7 @@ def judge_selected(
 
 
 def judge_bases(
-    adapter: DemoAdapter, ns_dir: Path
+    adapter, ns_dir: Path
 ) -> tuple[list[judge_core.Scored], list[str]]:
     rows: list[judge_core.Scored] = []
     found, missing = _load_summaries(adapter, ns_dir)
@@ -113,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="harness2.cli.judge", description=__doc__, formatter_class=C.HelpFormatter
     )
     C.add_cell_args(p.add_argument_group("cell"))
+    C.add_dataset_arg(p)
     C.add_run_identity_args(p.add_argument_group("run identity (names the sweep)"))
     p.add_argument(
         "--bases",
@@ -125,24 +125,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
-    if args.bench != SUPPORTED_BENCH:
-        print(
-            f"--bench {args.bench} is upstream-only on macOS (needs the upstream dataset/ tree); "
-            f"use --bench {SUPPORTED_BENCH}.",
-            file=sys.stderr,
-        )
+    refusal = C.not_supported(args.bench)
+    if refusal:
+        print(refusal, file=sys.stderr)
         return 2
     if args.k < 1:
         print("--k must be positive", file=sys.stderr)
         return 2
 
     root = args.output.expanduser().resolve()
-    ns_dir = namespace_dir(root, args.k, args.seed)
+    ns_dir = namespace_dir(root, args.k, args.seed, args.bench)
     if not ns_dir.is_dir():
         print(f"no sweep found at {ns_dir}; run harness2.cli.run_sweep first", file=sys.stderr)
         return 3
 
-    adapter = DemoAdapter(root)
+    try:
+        adapter = C.build_adapter(args.bench, root, args.dataset)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
     modes = C.parse_modes(args.modes)
     if args.bases:
         rows, missing = judge_bases(adapter, ns_dir)

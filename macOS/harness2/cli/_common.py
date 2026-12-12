@@ -28,7 +28,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-BENCHES = ("demo", "jb", "wb", "lab")  # demo is the only supported bench on macOS (BENCH-B)
+BENCHES = ("demo", "jb", "wb", "lab")  # demo and jb are supported on macOS (BENCH-B)
+SUPPORTED_BENCHES = ("demo", "jb")
 WB_SUBSETS = ("office", "web", "code")
 SUBSTRATES = ("oc", "cx")
 
@@ -63,6 +64,58 @@ def make_adapter(
     )
 
 
+def not_supported(bench: str) -> str | None:
+    """The message for a bench this port cannot run, or None when it can."""
+    if bench in SUPPORTED_BENCHES:
+        return None
+    return (
+        f"--bench {bench} is upstream-only on macOS (needs the upstream dataset/ tree); "
+        f"use one of: {', '.join(SUPPORTED_BENCHES)}."
+    )
+
+
+def build_adapter(bench: str, root: Path, dataset: Path | None = None):
+    """The adapter of a supported bench, keeping its runs under `<root>/runs`.
+
+    Raises FileNotFoundError when the JobBench dataset is not on disk.
+    """
+    if bench == "demo":
+        from ..demo import DemoAdapter
+
+        return DemoAdapter(root)
+    if bench == "jb":
+        from ..benchmarks.jobbench import JobBenchAdapter
+
+        adapter = JobBenchAdapter(dataset, runs_root=root / "runs")
+        if not Path(adapter._dataset_root).is_dir():
+            raise FileNotFoundError(
+                f"no JobBench dataset at {adapter._dataset_root}; pass --dataset"
+            )
+        return adapter
+    raise ValueError(f"unsupported bench {bench!r}")
+
+
+def build_proposer(bench: str, adapter, root: Path):
+    """The proposer of a bench: scripted for the demo, the proposer channel's model for jb."""
+    if bench == "demo":
+        from ..demo import DemoProposer
+
+        return DemoProposer(adapter.spec.channels["proposer"])
+    from ..core.proposer import Proposer
+
+    return Proposer(adapter.spec.channels["proposer"], audit_dir=root / "audit")
+
+
+def add_dataset_arg(p: argparse._ActionsContainer) -> None:
+    p.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="jb only: the dataset directory holding <profession>/<task>/ "
+        "(default: the job-bench-eval dependency's dataset/main)",
+    )
+
+
 def runs_root_for(adapter: None, /) -> Path:
     """macOS stub: scheduler state placeholder."""
     return Path.home() / ".local" / "share" / "harness2" / "runs"
@@ -89,7 +142,7 @@ def add_cell_args(p: argparse._ActionsContainer) -> None:
         "--bench",
         required=True,
         choices=BENCHES,
-        help="demo (supported) | jb | wb | lab (upstream-only)",
+        help="demo | jb (supported) | wb | lab (upstream-only)",
     )
     p.add_argument(
         "--subset", default=None, choices=WB_SUBSETS, help="WB only: office | web | code"

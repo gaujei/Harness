@@ -15,9 +15,13 @@
 """Run one adaptation sweep: every task of a split, domains parallel, tasks in stream order.
 
 macOS adaptation notes (CLI-A, simplified port per BENCH-B):
-    - Supported: `--bench demo`. Runs `core.schedule.run_sweep` over `demo.DemoAdapter` with the
-      scripted `DemoProposer`, so no model service is needed.
-    - `--bench jb|wb|lab` are upstream-only (they need the upstream `dataset/` tree). They
+    - Supported: `--bench demo` and `--bench jb`. Runs `core.schedule.run_sweep` over the
+      bench's adapter. The demo uses the scripted `DemoProposer`, so no model service is needed.
+    - `--bench jb` runs the OpenCode solver in its sandbox and the proposer on the local model,
+      so a run that is not a `--dry-run` also needs `--allow-real-run`: say, by passing it, that
+      the machine is set up for it (network blocked, the boss agreed). Rollouts that die are
+      recorded and the sweep goes on.
+    - `--bench wb|lab` are upstream-only (they need the upstream `dataset/` tree). They
       print a message and exit with status 2.
     - `--split-file` is upstream-only and is rejected.
     - Writes `<output>/sweep.json` and prints a one-line summary. Exit status 1 when any domain
@@ -35,10 +39,7 @@ import tempfile
 from pathlib import Path
 
 from ..core.schedule import run_sweep, task_stream
-from ..demo import DemoAdapter, DemoProposer
 from . import _common as C
-
-SUPPORTED_BENCH = "demo"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -46,6 +47,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="harness2.cli.run_sweep", description=__doc__, formatter_class=C.HelpFormatter
     )
     C.add_cell_args(p.add_argument_group("cell"))
+    C.add_dataset_arg(p)
     C.add_run_identity_args(p.add_argument_group("run identity (enters the namespace)"))
     g = p.add_argument_group("run control")
     g.add_argument("--split", choices=("all", "train", "test"), default="all")
@@ -68,6 +70,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "nothing written",
     )
     g.add_argument(
+        "--allow-real-run",
+        action="store_true",
+        help="jb only: confirm this machine is ready for real solver runs",
+    )
+    g.add_argument(
         "--output", type=Path, default=Path("runs/sweep"), help="directory for sweep.json"
     )
     return p
@@ -80,12 +87,9 @@ def _csv(raw: str) -> tuple[str, ...]:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
-    if args.bench != SUPPORTED_BENCH:
-        print(
-            f"--bench {args.bench} is upstream-only on macOS (needs the upstream dataset/ tree); "
-            f"use --bench {SUPPORTED_BENCH}.",
-            file=sys.stderr,
-        )
+    refusal = C.not_supported(args.bench)
+    if refusal:
+        print(refusal, file=sys.stderr)
         return 2
     if args.split_file is not None:
         print("--split-file is upstream-only and not supported on macOS.", file=sys.stderr)
@@ -103,7 +107,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         # DemoAdapter writes its fixtures on construction, so the preview uses a scratch root.
         with tempfile.TemporaryDirectory(prefix="harness2-sweep-dry-") as scratch:
-            preview = DemoAdapter(Path(scratch))
+            try:
+                preview = C.build_adapter(args.bench, Path(scratch), args.dataset)
+            except FileNotFoundError as exc:
+                print(str(exc), file=sys.stderr)
+                return 3
             stream = task_stream(
                 preview,
                 split=args.split,
@@ -116,9 +124,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"dry run: {sum(len(t) for t in stream.values())} tasks; nothing written")
         return 0
 
+    if args.bench == "jb" and not args.allow_real_run:
+        print(
+            "--bench jb starts real solver runs on the local model; check the machine "
+            "(network blocked, consent given), then add --allow-real-run. "
+            "--dry-run shows the plan without running anything.",
+            file=sys.stderr,
+        )
+        return 2
     root = args.output.expanduser().resolve()
-    adapter = DemoAdapter(root)
-    prop = DemoProposer(adapter.spec.channels["proposer"])
+    try:
+        adapter = C.build_adapter(args.bench, root, args.dataset)
+        prop = C.build_proposer(args.bench, adapter, root)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    except ValueError as exc:  # e.g. no proposer model configured
+        print(str(exc), file=sys.stderr)
+        return 2
     result = run_sweep(
         args.k,
         adapter=adapter,
@@ -132,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         only_domains=only_domains,
         max_tasks=args.max_tasks,
     )
-    result["execution_count"] = adapter.execution_count
+    result["execution_count"] = getattr(adapter, "execution_count", None)
     report = root / "sweep.json"
     report.write_text(json.dumps(result, indent=2, default=str) + "\n", encoding="utf-8")
 
