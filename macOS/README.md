@@ -117,6 +117,15 @@ JobBench 的評分使用官方的 `eval/judge.py`（放在 `dependencies/job-ben
 - 評審模型讀取交付物時用的記憶體上限是 4 GiB，同時最多跑 2 個評審。
 - 沒有分數（`None`）和 0 分不同：評審失敗、環境不齊、任務根本沒跑起來都是沒有分數。
 
+**solver 的文件套件**：題目多半要交 Excel、Word、PDF，沙箱裡的 solver 不能自己安裝套件。建一個獨立的虛擬環境（位置固定為 `dependencies/jb-solver-venv`，它和專案內的上層目錄都不能是符號連結）：
+
+```bash
+python3.13 -m venv dependencies/jb-solver-venv
+dependencies/jb-solver-venv/bin/python -m pip install openpyxl python-docx python-pptx reportlab pdfplumber pandas matplotlib
+```
+
+有 `pyvenv.cfg` 時，solver 可以讀（不能寫）這個目錄，並排在 `PATH` 最前面；目錄與家目錄、資料集、執行結果重疊時會拒絕啟動。裡面不要放任何私人內容。沒有這個環境時行為照舊。
+
 指令列：`harness2 run|judge --bench jb --dataset <資料集目錄> --output <目錄>`（`--dataset` 預設是 `dependencies/job-bench-eval/dataset/main`）；`report --bench jb --output <目錄>` 只讀已評分的檔案，不需要資料集，也沒有 `--dataset`。
 `run` 沒加 `--allow-real-run` 會拒絕執行；找不到資料集回傳 3；`judge` 沒有分數的列會記成錯誤並回傳 1。
 

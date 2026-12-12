@@ -194,6 +194,7 @@ def solver_profile(
     local_ports: Iterable[int] = (),
     serve_ports: Iterable[int] = (),
     private: Iterable[Path | str] = (),
+    readable: Iterable[Path | str] = (),
 ) -> str:
     """`os_profile` plus the limits for a solver, which runs model-written code.
 
@@ -206,7 +207,9 @@ def solver_profile(
     through IOKit. It can
     signal and inspect only processes in its own sandbox, so it cannot stop other programs or
     read the host's environment. Other places, such as /private/tmp, stay readable, and so
-    does the home of another account kept outside /Users.
+    does the home of another account kept outside /Users. `readable` directories may be read
+    although they are hidden otherwise; they stay read-only, and the caller vouches that they
+    hold nothing private.
     """
     hidden = [*private_roots(), *(Path(p).resolve() for p in private)]
     serve_ports = [int(p) for p in serve_ports]
@@ -220,6 +223,7 @@ def solver_profile(
         "(deny file-read-data " + " ".join(f"(subpath {_quote(p)})" for p in hidden) + ")",
         # Later rules win, so this re-opens `work` even when it is under a hidden directory.
         f"(allow file-read-data (subpath {_quote(Path(work).resolve())}))",
+        *(f"(allow file-read-data (subpath {_quote(Path(p).resolve())}))" for p in readable),
         '(deny file-read-data file-write* file-ioctl (subpath "/dev"))',
         f'(allow file-read-data file-write* file-ioctl {devices} (subpath "/dev/fd"))',
         "(deny network*)",
@@ -260,6 +264,7 @@ def wrap_solver(
     local_ports: Iterable[int] = (),
     serve_ports: Iterable[int] = (),
     private: Iterable[Path | str] = (),
+    readable: Iterable[Path | str] = (),
 ) -> tuple[list[str], dict[str, str]]:
     """Wrap a solver launch (OpenCode or codex, via a benchmark runner) in `solver_profile`.
 
@@ -270,7 +275,8 @@ def wrap_solver(
     env = scrub_env(dict(os.environ))
     env.update(extra_env or {})
     profile = solver_profile(
-        work, local_ports=local_ports, serve_ports=serve_ports, private=private
+        work, local_ports=local_ports, serve_ports=serve_ports, private=private,
+        readable=readable,
     )
     return _sandboxed(argv, profile), os_env(env, work)
 

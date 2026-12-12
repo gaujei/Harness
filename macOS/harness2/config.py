@@ -133,6 +133,14 @@ def jb_judge_python() -> Path:
     return Path(env("HARNESS2_JB_JUDGE_PYTHON", "") or jb_repo() / ".venv" / "bin" / "python")
 
 
+def jb_solver_venv() -> Path:
+    """A virtualenv of document libraries the JobBench solver may use, if it exists.
+
+    The place is fixed: the solver can read all of it, so it must not be pointed elsewhere.
+    """
+    return DEPENDENCIES / "jb-solver-venv"
+
+
 def provider_keys(model: str) -> list[str]:
     """Return an empty list: local endpoints do not need vendor API keys."""
     return []

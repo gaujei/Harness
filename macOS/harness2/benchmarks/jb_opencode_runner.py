@@ -71,6 +71,7 @@ import os
 import random
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import sys
@@ -222,6 +223,38 @@ exit $status
 """
 
 
+def _within(path: Path, folder: Path) -> bool:
+    """Whether `path` is `folder` or lies under it. By file identity, not spelling: the
+    filesystem ignores case, so one directory has many names."""
+    if not folder.exists():
+        return path.is_relative_to(folder)
+    return any(p.exists() and os.path.samefile(p, folder) for p in (path, *path.parents))
+
+
+def _solver_venv(private: Iterable[Path]) -> Path | None:
+    """The virtualenv of document libraries to open to the solver, or None without one.
+
+    It is read back into the solver's view although it lies under a hidden directory, so one
+    that would take anything private with it is refused.
+    """
+    venv = config.jb_solver_venv()
+    if not (venv / "pyvenv.cfg").is_file():
+        return None
+    # A link would open whatever it leads to, whether it is the directory or one above it
+    # inside the project. (How the project itself was reached does not matter.)
+    real = venv.resolve()
+    if real != config.ROOT.resolve() / venv.relative_to(config.ROOT):
+        raise ValueError(f"the solver's virtualenv {venv} is reached through a symbolic link")
+    venv = real
+    for hidden in [*sandbox.private_roots(), *(Path(p).resolve() for p in private)]:
+        if _within(hidden, venv):
+            raise ValueError(f"the solver's virtualenv {venv} contains {hidden}")
+    for hidden in (Path(p).resolve() for p in private):
+        if _within(venv, hidden):
+            raise ValueError(f"the solver's virtualenv {venv} is inside {hidden}")
+    return venv
+
+
 def _free_port() -> int:
     """A port in `SERVE_PORTS` that is free now, picked at random so runs rarely collide."""
     for port in random.sample(SERVE_PORTS, len(SERVE_PORTS)):
@@ -327,14 +360,24 @@ def run_rollout(
             "XDG_STATE_HOME": str(work / ".ocstate"),
         }
     )
+    # The task's directory holds its rubric next to the task folder.
+    hidden = [task_folder.resolve().parent, run_dir, *private]
+    venv = _solver_venv(hidden)
+    if venv is not None:
+        extra_env["VIRTUAL_ENV"] = str(venv)
+        extra_env["PATH"] = f"{venv / 'bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+        # A login shell rebuilds PATH from the system's files; these are read after them.
+        line = f"export PATH={shlex.quote(str(venv / 'bin'))}:\"$PATH\"\n"
+        for profile in (".zprofile", ".bash_profile", ".profile"):
+            (work / ".home" / profile).write_text(line, encoding="utf-8")
     argv, env = sandbox.wrap_solver(
         argv,
         work,
         extra_env,
         local_ports=[port],
         serve_ports=[server_port],
-        # The task's directory holds its rubric next to the task folder.
-        private=[task_folder.resolve().parent, run_dir, *private],
+        private=hidden,
+        readable=[] if venv is None else [venv],
     )
     try:
         result = run_bounded(
