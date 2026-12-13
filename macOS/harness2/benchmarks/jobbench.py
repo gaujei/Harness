@@ -176,6 +176,7 @@ STAGE_MAX_FILES = 1000
 STAGE_MAX_BYTES = 300 * 1024 * 1024
 ZIP_MAX_BYTES = 500 * 1024 * 1024  # unpacked, for the Word, Excel and PowerPoint files
 SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
+VISUALS_SUFFIX = ".harness-visuals.txt"
 
 
 def _too_big_when_unpacked(data: bytes) -> bool:
@@ -203,6 +204,7 @@ def _copy_deliverables(run_dir: Path, destination: Path) -> str:
         key=lambda p: (any(part.startswith(".") for part in p.relative_to(root).parts), p),
     )
     used = 0
+    workbooks: list[tuple[Path, bytes]] = []
     for path in paths[:STAGE_MAX_FILES]:
         try:
             fd = _open_in_run(run_dir, path.relative_to(run_dir).parts, os.O_RDONLY | os.O_NONBLOCK)
@@ -223,6 +225,9 @@ def _copy_deliverables(run_dir: Path, destination: Path) -> str:
             reason = "unpacks to too much"
         else:
             reason = None
+        # Only the harness writes notes with this ending.
+        if name.name.lower().endswith(VISUALS_SUFFIX):
+            name = name.with_name(name.name[:150] + ".from-model.txt")
         if reason:
             name = name.with_name(name.name[:100] + ".too-large.txt")
             data = f"(file {reason}, not shown)".encode()
@@ -238,7 +243,37 @@ def _copy_deliverables(run_dir: Path, destination: Path) -> str:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         digest.update(os.fsencode(name) + b"\0" + hashlib.sha256(data).digest())
+        if not reason and suffix in (".xlsx", ".xlsm"):
+            workbooks.append((name, data))
+    # Last, so that no deliverable can be written over one of these notes.
+    for name, data in workbooks:
+        _write_visuals(destination, name, data, digest)
     return digest.hexdigest()
+
+
+def _write_visuals(destination: Path, name: Path, data: bytes, digest) -> None:
+    """A note beside a workbook on what the judge's text of it leaves out."""
+    try:
+        found = office_text.workbook_visuals(data)
+    except ValueError:
+        return  # the judge says itself that it cannot read the file
+    if not found:
+        return
+    note = (
+        "(Added by the grading harness from the structure of the workbook beside this file; "
+        "the evaluated model did not write this note. It lists charts, pictures and "
+        "conditional formats, which the cell text does not show.)\n" + found
+    ).encode("utf-8", "replace")
+    for number in range(STAGE_MAX_FILES + 1):
+        extra = f".{number}" if number else ""
+        target = destination / name.with_name(f"{name.name[:150]}{extra}{VISUALS_SUFFIX}")
+        try:
+            with open(target, "xb") as stream:
+                stream.write(note)
+        except FileExistsError:
+            continue
+        digest.update(os.fsencode(target.name) + b"\0" + hashlib.sha256(note).digest())
+        return
 
 
 def _short_name(name: str) -> str:

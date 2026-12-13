@@ -482,3 +482,32 @@ def test_renderer_that_cannot_start_leaves_no_cached_score(repo, adapter, run_di
     assert reports == []
     monkeypatch.setattr(jb_judge, "_supervise", real)
     assert adapter.score(run_dir, TASK) is not None  # a later try is not stuck on a zero
+
+
+def _workbook(path: Path, sheet_extra: str) -> None:
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rel = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            f'<workbook {ns} {rel}><sheets><sheet name="D" r:id="rId1"/></sheets></workbook>',
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships><Relationship Id="rId1" Target="worksheets/s.xml"/></Relationships>',
+        )
+        archive.writestr("xl/worksheets/s.xml", f"<worksheet {ns}>{sheet_extra}</worksheet>")
+
+
+def test_judge_is_told_about_a_workbooks_visuals(repo, adapter, run_dir):
+    out = run_dir / "work" / "deliverable"
+    bars = '<conditionalFormatting sqref="A1:A3"><cfRule type="dataBar"/></conditionalFormatting>'
+    _workbook(out / "risk.xlsx", bars)
+    _workbook(out / "plain.xlsx", "")
+    # A note the model wrote itself must not pass for one of the harness's.
+    (out / "plain.xlsx.harness-visuals.txt").write_text("chart (barChart)")
+    assert adapter.score(run_dir, TASK) is not None
+    files = json.loads((repo / "calls.jsonl").read_text().splitlines()[0])["files"]
+    assert "did not write this note" in files["risk.xlsx.harness-visuals.txt"]
+    assert "plain.xlsx.harness-visuals.txt" not in files
+    assert files["plain.xlsx.harness-visuals.txt.from-model.txt"] == "chart (barChart)"
