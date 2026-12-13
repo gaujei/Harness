@@ -173,9 +173,9 @@ def reference_dir(task_folder: Path, rubric: Rubric | None = None) -> Path | Non
     if not (found.exists() or found.is_symlink()):
         return None
     _require_plain_tree(found)
-    for _ in _reference_contents(found, rubric or _rubric_mark(task_folder)):
-        pass
-    return found
+    # Every file is checked, not only the first; a directory holding none hands over nothing.
+    count = sum(1 for _ in _reference_contents(found, rubric or _rubric_mark(task_folder)))
+    return found if count else None
 
 
 def _copy_reference(reference: Path, target: Path, rubric: Rubric) -> list[str]:

@@ -483,6 +483,7 @@ def test_a_rubric_moved_in_after_the_check_is_refused(rollout, task_folder, tmp_
     rubric.write_text("secret", encoding="utf-8")
     reference = task_folder.parent / "files_required_to_search"
     reference.mkdir()
+    (reference / "a.csv").write_text("1\n", encoding="utf-8")
     copy = runner._copy_reference
 
     def swap_then_copy(*args):
@@ -512,3 +513,11 @@ def test_every_reference_file_is_part_of_the_task_identity(tmp_path, name):
         given.write_text(text, encoding="utf-8")
         seen.append(runmark.task_inputs(adapter, "prof/task1"))
     assert seen[0] != seen[1]
+
+
+def test_an_empty_reference_directory_counts_for_nothing(rollout, task_folder, tmp_path):
+    (task_folder.parent / "files_required_to_search" / "nested").mkdir(parents=True)
+    assert runner.reference_dir(task_folder) is None
+    result = rollout("jb_ok")
+    assert "reference_files" not in result
+    assert not (tmp_path / "run" / "work" / "reference").exists()
