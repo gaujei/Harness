@@ -109,6 +109,21 @@ PROMPT_SUFFIX = (
     "\n\n---\nThe task's input files are in the `task/` directory. "
     "Save every deliverable file into the `deliverable/` directory."
 )
+# The sandbox has no network, so what a task says to look up is handed over instead.
+REFERENCE_NOTE = (
+    "\nThere is no network access. Copies of the outside sources the task asks you to find "
+    "are in the `reference/` directory."
+)
+
+
+def reference_dir(task_folder: Path) -> Path | None:
+    """The files the dataset ships for the solver to have searched for, or None. Only this
+    one directory: the task folder's other neighbours hold the rubric."""
+    found = Path(task_folder).parent / "files_required_to_search"
+    if not (found.exists() or found.is_symlink()):
+        return None
+    _require_plain_tree(found)
+    return found
 
 
 def _require_plain_tree(root: Path) -> None:
@@ -312,6 +327,7 @@ def run_rollout(
     port = _model_port(model)
     _require_plain_tree(task_folder)
     _require_plain_tree(base_harness)
+    reference = reference_dir(task_folder)
     # Checked here because sandbox-exec would turn a missing binary into a solver failure.
     if shutil.which(config.OPENCODE_BIN) is None:
         raise FileNotFoundError(f"opencode not found: {config.OPENCODE_BIN}")
@@ -338,6 +354,10 @@ def run_rollout(
     shutil.copytree(task_folder, work / "task")
     shutil.copytree(base_harness, work / "harness")
     (work / "deliverable").mkdir()
+    suffix = PROMPT_SUFFIX
+    if reference is not None:
+        shutil.copytree(reference, work / "reference")
+        suffix += REFERENCE_NOTE
     _install_harness(work / "harness", work)
 
     # Never the shared background server: it would run outside the sandbox.
@@ -345,7 +365,7 @@ def run_rollout(
     argv = [
         "/bin/sh", "-c", _LAUNCH, "sh",
         shutil.which(config.OPENCODE_BIN), str(server_port), model,
-        instructions + PROMPT_SUFFIX,
+        instructions + suffix,
     ]
     extra_env = {k: os.environ[k] for k in _provider_keys(model) if k in os.environ}
     extra_env.update(
@@ -397,6 +417,12 @@ def run_rollout(
             sandbox.kill_leftovers(work)
         finally:
             work.rename(run_dir / "work")
+    if reference is not None:
+        # Marks a score as obtained with more help than the official setup gives.
+        result["reference_files"] = sorted(
+            p.relative_to(reference).as_posix() for p in reference.rglob("*") if p.is_file()
+        )
+        _atomic_json(run_dir / "result.json", result)
     if result["status"] == "success":
         reason = None
         if _reports_error(run_dir / "stream.jsonl"):

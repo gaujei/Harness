@@ -331,6 +331,12 @@ class JobBenchAdapter:
         """The task's input directory (copied into each rollout workspace)."""
         return self._task_folder(task_id)
 
+    def reference_files(self, task_id: str) -> Path | None:
+        """Outside sources the dataset ships, copied into each rollout as `reference/`."""
+        from .jb_opencode_runner import reference_dir
+
+        return reference_dir(self._task_folder(task_id))
+
     def _task_folder(self, task_id: str) -> Path:
         prof, _, task = task_id.partition("/")
         if not prof or not task or "/" in task or ".." in (prof, task):
@@ -375,7 +381,7 @@ class JobBenchAdapter:
         wanted = {
             "run_id": run_id,
             "task_id": task_id,
-            "inputs": runmark.inputs_fingerprint(self.task_prompt(task_id), task_folder),
+            "inputs": runmark.task_inputs(self, task_id),
             "harness": runmark.fingerprint(harness),
             "model": self._model,
         }

@@ -126,6 +126,8 @@ dependencies/jb-solver-venv/bin/python -m pip install openpyxl python-docx pytho
 
 有 `pyvenv.cfg` 時，solver 可以讀（不能寫）這個目錄，並排在 `PATH` 最前面；目錄與家目錄、資料集、執行結果重疊時會拒絕啟動。裡面不要放任何私人內容。沒有這個環境時行為照舊。
 
+**題目要求自行搜尋的資料**：solver 沒有網路。資料集附的 `files_required_to_search/` 會複製到 solver 的 `reference/`，提示詞會說明；同一層的評分標準不會給。這比官方條件寬鬆（不用自己找資料），這類成績**不能直接和官方或上游比較**；`result.json` 的 `reference_files` 記錄給了哪些檔案。
+
 指令列：`harness2 run|judge --bench jb --dataset <資料集目錄> --output <目錄>`（`--dataset` 預設是 `dependencies/job-bench-eval/dataset/main`）；`report --bench jb --output <目錄>` 只讀已評分的檔案，不需要資料集，也沒有 `--dataset`。
 `run` 沒加 `--allow-real-run` 會拒絕執行；找不到資料集回傳 3；`judge` 沒有分數的列會記成錯誤並回傳 1。
 

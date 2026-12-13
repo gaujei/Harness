@@ -197,6 +197,9 @@ __all__ = [
 def task_inputs(adapter, task_id: str) -> str | None:
     """The task's own identity: its model-visible prompt plus its source material.
 
+    An adapter that hands the agent more than its task files names that directory with
+    `reference_files`; without one the digest is what it would be anyway.
+
     `None` when the adapter cannot supply them, which keeps the summary check off rather than
     turning a missing task into a spurious invalidation.
     """
@@ -204,6 +207,10 @@ def task_inputs(adapter, task_id: str) -> str | None:
         prompt = adapter.task_prompt(task_id)
         files = getattr(adapter, "task_files", None)
         files_dir = files(task_id) if callable(files) else None
+        extra = getattr(adapter, "reference_files", None)
+        extra_dir = extra(task_id) if callable(extra) else None
+        if extra_dir is not None:
+            prompt = f"{prompt}\0reference\0{inputs_fingerprint('', extra_dir)}"
     except (OSError, RuntimeError, ValueError):
         return None
     return inputs_fingerprint(prompt, files_dir)
