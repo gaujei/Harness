@@ -177,6 +177,9 @@ STAGE_MAX_BYTES = 300 * 1024 * 1024
 ZIP_MAX_BYTES = 500 * 1024 * 1024  # unpacked, for the Word, Excel and PowerPoint files
 SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
 VISUALS_SUFFIX = ".harness-visuals.txt"
+# The notes are made in this process, so all the workbooks of one run share these.
+VISUALS_MAX_WORKBOOKS = 20
+VISUALS_MAX_XML_BYTES = 40 * 1024 * 1024
 
 
 def _too_big_when_unpacked(data: bytes) -> bool:
@@ -204,7 +207,7 @@ def _copy_deliverables(run_dir: Path, destination: Path) -> str:
         key=lambda p: (any(part.startswith(".") for part in p.relative_to(root).parts), p),
     )
     used = 0
-    workbooks: list[tuple[Path, bytes]] = []
+    workbooks: list[Path] = []
     for path in paths[:STAGE_MAX_FILES]:
         try:
             fd = _open_in_run(run_dir, path.relative_to(run_dir).parts, os.O_RDONLY | os.O_NONBLOCK)
@@ -244,19 +247,20 @@ def _copy_deliverables(run_dir: Path, destination: Path) -> str:
         target.write_bytes(data)
         digest.update(os.fsencode(name) + b"\0" + hashlib.sha256(data).digest())
         if not reason and suffix in (".xlsx", ".xlsm"):
-            workbooks.append((name, data))
+            workbooks.append(name)
     # Last, so that no deliverable can be written over one of these notes.
-    for name, data in workbooks:
-        _write_visuals(destination, name, data, digest)
+    allowance = office_text.Allowance(VISUALS_MAX_XML_BYTES)
+    for name in workbooks[:VISUALS_MAX_WORKBOOKS]:
+        _write_visuals(destination, name, allowance, digest)
     return digest.hexdigest()
 
 
-def _write_visuals(destination: Path, name: Path, data: bytes, digest) -> None:
+def _write_visuals(destination: Path, name: Path, allowance, digest) -> None:
     """A note beside a workbook on what the judge's text of it leaves out."""
     try:
-        found = office_text.workbook_visuals(data)
+        found = office_text.workbook_visuals((destination / name).read_bytes(), allowance)
     except ValueError:
-        return  # the judge says itself that it cannot read the file
+        return  # unreadable, or over the allowance: the judge has the file itself, without a note
     if not found:
         return
     note = (
