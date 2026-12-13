@@ -7,15 +7,18 @@ and passes on only what a text-and-client-tools conversation with one model need
 - one path (`POST /v1/responses`), one model, and a fixed list of request fields;
 - no tool that runs on OpenAI's side (web search, code interpreter, MCP, ...) and nothing
   that would make OpenAI fetch a URL or open a stored file;
-- a token budget shared by every rollout of this process, one request at a time;
+- a token budget kept in a ledger file, so it covers every run until the operator deletes it;
 - no retrying: after one failure upstream, or a spent budget, everything is refused.
 
-The budget counts what OpenAI reports. It is checked before a request is sent, so the input
-of the request in flight can take it past the limit once.
+Before a request is sent the most it could cost is written to the ledger (a token is at
+least one byte of the request; the output is capped), and only what OpenAI then reports
+replaces it. A request that was cut off stays charged in full. Images and files are refused,
+because their token count does not follow from their size.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hmac
 import http.client
 import json
@@ -23,6 +26,9 @@ import os
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .. import config
 
 UPSTREAM = ("https", "api.openai.com", 443)
 MAX_BODY_BYTES = 20_000_000
@@ -49,8 +55,6 @@ _PARTS = {
     "refusal": {"type", "refusal"},
     "summary_text": {"type", "text"},
     "reasoning_text": {"type", "text"},
-    "input_image": {"type", "image_url", "detail"},
-    "input_file": {"type", "file_data", "filename"},
 }
 _TOOLS = {
     "function": {"type", "name", "description", "parameters", "strict"},
@@ -81,12 +85,6 @@ def _check_parts(value: object, what: str) -> None:
         _only(part, _PARTS[kind], kind)
         if part.get("annotations"):
             raise Refused("annotations are not allowed")
-        # Anything but inline data would be fetched by OpenAI, carrying whatever the URL says.
-        for key in ("image_url", "file_data"):
-            if key in part and not str(part[key]).startswith("data:"):
-                raise Refused(f"{key} must be inline data")
-        if kind == "input_image" and "image_url" not in part:
-            raise Refused("an image must be inline data")
 
 
 def checked_request(body: object, model: str, max_output: int) -> dict:
@@ -143,22 +141,63 @@ def checked_request(body: object, model: str, max_output: int) -> dict:
 
 
 class Budget:
-    """Tokens and requests left. Shared by every relay of one process."""
+    """Tokens and requests spent, kept in `ledger` and shared by every process using it."""
 
-    def __init__(self, max_input: int, max_output: int, max_requests: int = MAX_REQUESTS):
+    def __init__(
+        self, max_input: int, max_output: int, ledger: Path, max_requests: int = MAX_REQUESTS
+    ):
         self.max_input, self.max_output, self.max_requests = max_input, max_output, max_requests
-        self.input = self.output = self.requests = 0
+        self.ledger = Path(ledger)
         self.failed = ""
-        # One request upstream at a time, so that the limit can be passed only once.
         self.lock = threading.Lock()
 
+    def _update(self, change) -> object:
+        """Run `change(totals)` on the ledger under its lock and write the totals back. A
+        ledger that cannot be read raises: forgetting what was spent would allow it again."""
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.ledger.with_name(self.ledger.name + ".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                text = self.ledger.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                totals = {"requests": 0, "input_tokens": 0, "output_tokens": 0}
+            else:
+                got = json.loads(text)
+                totals = {k: int(got[k]) for k in ("requests", "input_tokens", "output_tokens")}
+            result = change(totals)
+            partial = self.ledger.with_name(self.ledger.name + ".tmp")
+            partial.write_text(json.dumps(totals), encoding="utf-8")
+            os.replace(partial, self.ledger)
+            return result
+
+    def reserve(self, most_input: int, asked_output: int) -> int | None:
+        """Charge the most a request could cost. Returns the output it may use, or None if
+        it does not fit."""
+
+        def change(totals):
+            output = min(asked_output, self.max_output - totals["output_tokens"])
+            if (
+                totals["requests"] >= self.max_requests
+                or totals["input_tokens"] + most_input > self.max_input
+                or output <= 0
+            ):
+                return None
+            totals["requests"] += 1
+            totals["input_tokens"] += most_input
+            totals["output_tokens"] += output
+            return output
+
+        return self._update(change)
+
+    def settle(self, reserved: tuple[int, int], actual: tuple[int, int]) -> None:
+        def change(totals):
+            totals["input_tokens"] += actual[0] - reserved[0]
+            totals["output_tokens"] += actual[1] - reserved[1]
+
+        self._update(change)
+
     def used(self) -> dict:
-        return {
-            "requests": self.requests,
-            "input_tokens": self.input,
-            "output_tokens": self.output,
-            "stopped_by": self.failed,
-        }
+        return {**self._update(dict), "stopped_by": self.failed}
 
 
 class Relay:
@@ -216,44 +255,48 @@ class Relay:
         raw = handler.rfile.read(length)
         budget = self.budget
         with budget.lock:
-            # Roughly four bytes a token: enough to stop a request that plainly cannot fit.
-            estimate = len(raw) // 4
             if budget.failed:
                 return self._answer(handler, 400, budget.failed)
-            if (
-                budget.requests >= budget.max_requests
-                or budget.input + estimate >= budget.max_input
-                or budget.output >= budget.max_output
-            ):
-                budget.failed = "the token budget is spent"
-                return self._answer(handler, 400, budget.failed)
             try:
-                body = checked_request(
-                    json.loads(raw), self.model, budget.max_output - budget.output
-                )
+                body = checked_request(json.loads(raw), self.model, budget.max_output)
             except (Refused, ValueError, RecursionError) as exc:
                 return self._answer(handler, 400, f"refused: {str(exc)[:300]}")
-            budget.requests += 1
-            self._forward(handler, body, estimate)
+            try:
+                # The bytes actually sent: a token is never less than one of them.
+                data = json.dumps(body).encode()
+                output = budget.reserve(len(data) + 16, body["max_output_tokens"])
+                if output is not None and output != body["max_output_tokens"]:
+                    body["max_output_tokens"] = output
+                    data = json.dumps(body).encode()
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                budget.failed = f"the usage ledger cannot be used: {type(exc).__name__}"
+                return self._answer(handler, 400, budget.failed)
+            if output is None:
+                budget.failed = "the token budget is spent"
+                return self._answer(handler, 400, budget.failed)
+            # A shorter limit cannot make the request longer than what was reserved for it.
+            self._forward(handler, data, (len(data) + 16, output))
 
-    def _forward(self, handler, body: dict, estimate: int) -> None:
+    def _forward(self, handler, data: bytes, reserved: tuple[int, int]) -> None:
         budget = self.budget
         scheme, host, port = self._upstream
         kind = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
         connection = kind(host, port, timeout=UPSTREAM_TIMEOUT)
-        usage = None
-        charge = False
+        # What to settle at: the whole reservation unless there is reason to know better.
+        actual = reserved
         try:
             headers = {
                 "Authorization": f"Bearer {self._key}",
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream",
             }
-            connection.request("POST", "/v1/responses", json.dumps(body).encode(), headers)
-            charge = True
+            connection.connect()
+            connection.request("POST", "/v1/responses", data, headers)
             answer = connection.getresponse()
             if answer.status != 200:
-                charge = False
+                # A refused request costs nothing; after any other error that is not known.
+                if answer.status in (400, 401, 403, 404, 429):
+                    actual = (0, 0)
                 detail = answer.read(2000).decode("utf-8", "replace").replace(self._key, "***")
                 budget.failed = f"OpenAI answered {answer.status}: {detail[:600]}"
                 return self._answer(handler, 400, budget.failed)
@@ -262,7 +305,7 @@ class Relay:
             handler.send_header("Connection", "close")
             handler.end_headers()
             while line := answer.readline():
-                usage = _usage(line) or usage
+                actual = _usage(line) or actual
                 handler.wfile.write(line)
                 if line in (b"\n", b"\r\n"):
                     handler.wfile.flush()
@@ -270,12 +313,10 @@ class Relay:
             budget.failed = f"the request did not complete: {type(exc).__name__}"
         finally:
             connection.close()
-            # Without a report, assume the most that the request could have cost.
-            if usage is None and charge:
-                usage = (estimate, body["max_output_tokens"])
-            if usage is not None:
-                budget.input += usage[0]
-                budget.output += usage[1]
+            try:
+                budget.settle(reserved, actual)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                budget.failed = f"the usage ledger cannot be used: {type(exc).__name__}"
 
 
 def _usage(line: bytes) -> tuple[int, int] | None:
@@ -289,6 +330,8 @@ def _usage(line: bytes) -> tuple[int, int] | None:
         return None
 
 
+LEDGER = config.ROOT / "runs" / "openai-usage.json"
+
 _budget: Budget | None = None
 _key: str = ""
 
@@ -298,8 +341,8 @@ def configured() -> tuple[str, Budget]:
 
     HARNESS2_OPENAI_KEY_FD            a descriptor to read the API key from (0 is stdin), so
                                       that it is in no environment, argument or file of ours
-    HARNESS2_OPENAI_MAX_INPUT_TOKENS  limits for everything this process sends
-    HARNESS2_OPENAI_MAX_OUTPUT_TOKENS
+    HARNESS2_OPENAI_MAX_INPUT_TOKENS  limits on the totals in the ledger (LEDGER), which
+    HARNESS2_OPENAI_MAX_OUTPUT_TOKENS add up over runs until the file is deleted
     """
     global _budget, _key
     if _budget is None:
@@ -320,5 +363,5 @@ def configured() -> tuple[str, Budget]:
             key = source.read(1000).strip()
         if not key:
             raise ValueError("no API key on the descriptor")
-        _key, _budget = key, Budget(*limits)
+        _key, _budget = key, Budget(*limits, LEDGER)
     return _key, _budget

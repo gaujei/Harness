@@ -37,9 +37,6 @@ def test_a_conversation_with_client_tools_is_passed_on():
             {"type": "function_call", "call_id": "c", "name": "shell", "arguments": "{}"},
             {"type": "function_call_output", "call_id": "c", "output": "done"},
             {"type": "reasoning", "summary": [], "encrypted_content": "x"},
-            {"type": "message", "role": "user", "content": [
-                {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
-            ]},
         ],
     )  # fmt: skip
     out = checked_request(body, MODEL, 1_000_000)
@@ -66,7 +63,8 @@ def test_a_conversation_with_client_tools_is_passed_on():
         {"input": [{"type": "item_reference", "id": "msg_1"}]},
         {"input": part({"type": "input_image", "image_url": "https://x.invalid/?secret"})},
         {"input": part({"type": "input_image", "file_id": "file_1"})},
-        {"input": part({"type": "input_image"})},
+        {"input": part({"type": "input_image", "image_url": "data:image/png;base64,AA=="})},
+        {"input": part({"type": "input_file", "file_data": "data:text/plain;base64,AA=="})},
         {"input": part({"type": "input_file", "file_url": "https://x.invalid"})},
         {"input": part({"type": "input_file", "file_id": "file_1"})},
         {"input": part({"type": "output_text", "text": "", "annotations": [{"file_id": "f"}]})},
@@ -134,55 +132,108 @@ def post(relay, body, token=None, path="/v1/responses"):
         return exc.code, exc.read().decode()
 
 
-def test_the_key_is_added_and_usage_counted(upstream):
-    up, budget = upstream(), Budget(10_000, 1000)
-    with Relay("sk-real", MODEL, budget, upstream=up.address) as relay:
+@pytest.fixture
+def budget(tmp_path):
+    def make(max_input=100_000, max_output=1000, **kw):
+        return Budget(max_input, max_output, tmp_path / "usage.json", **kw)
+
+    return make
+
+
+def totals(one):
+    got = one.used()
+    return got["requests"], got["input_tokens"], got["output_tokens"]
+
+
+def test_the_key_is_added_and_usage_counted(upstream, budget):
+    up, spent = upstream(), budget()
+    with Relay("sk-real", MODEL, spent, upstream=up.address) as relay:
         status, text = post(relay, request())
         assert status == 200 and "sk-real" not in text
     assert up.seen[0][0] == "Bearer sk-real"
-    assert (budget.requests, budget.input, budget.output) == (1, 70, 30)
+    assert totals(spent) == (1, 70, 30)
 
 
-def test_only_the_holder_of_the_token_and_the_one_path(upstream):
+def test_only_the_holder_of_the_token_and_the_one_path(upstream, budget):
     up = upstream()
-    with Relay("sk-real", MODEL, Budget(10_000, 1000), upstream=up.address) as relay:
+    with Relay("sk-real", MODEL, budget(), upstream=up.address) as relay:
         assert post(relay, request(), token="guess")[0] == 401
         assert post(relay, request(), path="/v1/files")[0] == 404
         assert post(relay, request(model="gpt-other"))[0] == 400
     assert up.seen == []
 
 
-@pytest.mark.parametrize(
-    "budget", [Budget(100, 1000), Budget(10_000, 30), Budget(10_000, 1000, max_requests=1)]
-)
-def test_a_spent_budget_stops_further_requests(upstream, budget):
+@pytest.mark.parametrize("limit", [{"max_input": 700}, {"max_output": 30}, {"max_requests": 1}])
+def test_the_ledger_is_shared_by_later_processes(upstream, budget, limit):
     up = upstream()
-    with Relay("sk-real", MODEL, budget, upstream=up.address) as relay:
+    with Relay("sk-real", MODEL, budget(**limit), upstream=up.address) as relay:
         assert post(relay, request())[0] == 200
-        for _ in range(2):
-            # The second request no longer fits.
-            if budget.max_input == 100:
-                status, text = post(relay, request(instructions="x" * 200))
-            else:
-                status, text = post(relay, request())
-            assert status == 400 and "budget" in text
+    # A new budget object stands for another process: it starts from the ledger, not zero.
+    with Relay("sk-real", MODEL, budget(**limit), upstream=up.address) as relay:
+        status, text = post(relay, request(instructions="x" * 500))
+        assert status == 400 and "budget" in text
     assert len(up.seen) == 1
 
 
-def test_a_failure_upstream_is_not_retried_and_keeps_the_key(upstream):
-    up, budget = upstream(status=500), Budget(10_000, 1000)
-    with Relay("sk-real", MODEL, budget, upstream=up.address) as relay:
+def test_a_request_that_could_exceed_the_input_budget_is_not_sent(upstream, budget):
+    up, spent = upstream(), budget(max_input=300)
+    with Relay("sk-real", MODEL, spent, upstream=up.address) as relay:
+        # About 100 tokens at four bytes each, but it may be up to 400.
+        assert post(relay, request(instructions="~" * 400))[0] == 400
+    assert up.seen == [] and totals(spent) == (0, 0, 0)
+
+
+def test_the_output_limit_sent_is_what_remains(upstream, budget):
+    up, spent = upstream(), budget(max_output=100)
+    with Relay("sk-real", MODEL, spent, upstream=up.address) as relay:
+        post(relay, request())
+        post(relay, request())
+    assert [body["max_output_tokens"] for _, body in up.seen] == [100, 70]
+
+
+def test_an_unreadable_ledger_stops_everything(upstream, budget, tmp_path):
+    up = upstream()
+    (tmp_path / "usage.json").write_text("{", encoding="utf-8")
+    with Relay("sk-real", MODEL, budget(), upstream=up.address) as relay:
+        status, text = post(relay, request())
+        assert status == 400 and "ledger" in text
+    assert up.seen == []
+
+
+def test_a_failure_upstream_is_not_retried_and_keeps_the_key(upstream, budget):
+    up, spent = upstream(status=500), budget()
+    with Relay("sk-real", MODEL, spent, upstream=up.address) as relay:
         for _ in range(3):
             status, text = post(relay, request())
             assert status == 400 and "sk-real" not in text
     assert len(up.seen) == 1
+    # Whether a failed request was billed is not known: it stays charged.
+    assert totals(spent)[2] == 1000
 
 
-def test_an_answer_without_usage_is_charged_in_full(upstream):
-    up, budget = upstream(usage=False), Budget(10_000, 1000)
-    with Relay("sk-real", MODEL, budget, upstream=up.address) as relay:
+def test_an_answer_without_usage_is_charged_in_full(upstream, budget):
+    up, spent = upstream(usage=False), budget()
+    with Relay("sk-real", MODEL, spent, upstream=up.address) as relay:
         post(relay, request())
-    assert budget.input > 0 and budget.output == 1000
+    assert totals(spent)[1] > 0 and totals(spent)[2] == 1000
+
+
+def test_the_command_line_accepts_an_openai_model(monkeypatch, tmp_path, capsys):
+    from harness2.benchmarks import jb_opencode_runner as runner
+
+    task = tmp_path / "data" / "prof" / "task1" / "task_folder"
+    task.mkdir(parents=True)
+    (task / "TASK_INSTRUCTIONS.txt").write_text("Do it.", encoding="utf-8")
+    seen = []
+
+    def stop(*args, **kw):
+        seen.append(kw["model"])
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(runner, "run_rollout", stop)
+    argv = ["prof/task1", "openai/gpt-test", str(tmp_path / "run"), "--dataset-root"]
+    runner.main([*argv, str(tmp_path / "data")])
+    assert seen == ["openai/gpt-test"]
 
 
 def test_paid_use_must_be_set_up(monkeypatch):

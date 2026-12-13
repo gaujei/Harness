@@ -509,7 +509,7 @@ def run_rollout(
                 relay.__exit__(None, None, None)
             work.rename(run_dir / "work")
     if relay is not None:
-        # The budget is the process's: these are the totals so far, not this run's alone.
+        # From the ledger: the totals of every run so far, not this run's alone.
         result["api_usage"] = {**relay.budget.used(), "refused": relay.refused[:20]}
         _atomic_json(run_dir / "result.json", result)
     if reference is not None:
@@ -590,7 +590,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.model.strip():
         return fail(EXIT_USAGE, "model is required")
     try:
-        _model_port(args.model)
+        # An openai/ model goes through the relay; run_rollout says if that is not set up.
+        if not args.model.startswith("openai/"):
+            _model_port(args.model)
     except ValueError as exc:
         return fail(EXIT_USAGE, str(exc))
 

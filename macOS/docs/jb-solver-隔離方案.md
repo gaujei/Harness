@@ -101,6 +101,6 @@
 
 ## OpenAI 模型（付費，需明確啟用）
 
-solver 仍在沙箱裡、沒有對外網路，也拿不到 API 金鑰。主機上的轉送程式（`benchmarks/openai_relay.py`）在 localhost 接收請求，用一次性權杖辨識，加上金鑰後轉給 `api.openai.com`：只放行 `POST /v1/responses`、單一模型、固定欄位；拒絕在 OpenAI 端執行的工具（上網、程式執行、MCP 等）、遠端網址、已存檔案與前次回應的參照；上游失敗一次或用量上限用完就全部拒絕（不重試）。用量上限是整個行程共用；送出前檢查，所以進行中的那一次請求可能讓輸入超過一次。
+solver 仍在沙箱裡、沒有對外網路，也拿不到 API 金鑰。主機上的轉送程式（`benchmarks/openai_relay.py`）在 localhost 接收請求，用一次性權杖辨識，加上金鑰後轉給 `api.openai.com`：只放行 `POST /v1/responses`、單一模型、固定欄位；拒絕在 OpenAI 端執行的工具（上網、程式執行、MCP 等）、圖片與附檔、已存檔案與前次回應的參照；上游失敗一次或用量上限用完就全部拒絕（不重試）。用量記在 `runs/openai-usage.json`，跨行程、跨次累計，刪掉該檔才重新計算（檔案壞掉就拒絕送出）。送出前先記最壞情況（輸入以位元組數計、輸出以上限計），回應後改成 OpenAI 回報的實際值；中斷的請求照最壞情況計。
 
 啟用需要三個環境變數：`HARNESS2_OPENAI_KEY_FD`（讀金鑰的描述符，0 為標準輸入）、`HARNESS2_OPENAI_MAX_INPUT_TOKENS`、`HARNESS2_OPENAI_MAX_OUTPUT_TOKENS`。模型寫 `openai/<id>`。題目內容和 solver 讀到的檔案會送到 OpenAI。`result.json` 的 `api_usage` 記錄用量。
