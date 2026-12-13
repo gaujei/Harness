@@ -78,8 +78,9 @@ def test_anything_that_reaches_further_is_refused(changes):
 
 
 class Upstream:
-    def __init__(self, status=200, usage=True):
+    def __init__(self, status=200, usage=True, end="response.completed", stall=False):
         self.seen, self.status, self.usage = [], status, usage
+        self.release = threading.Event()
         upstream = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -93,11 +94,15 @@ class Upstream:
                 self.end_headers()
                 if upstream.status != 200:
                     self.wfile.write(b'{"error": "bad key sk-real"}')
-                elif upstream.usage:
-                    done = {"response": {"usage": {"input_tokens": 70, "output_tokens": 30}}}
-                    self.wfile.write(f"data: {json.dumps(done)}\n\n".encode())
-                else:
+                elif stall:
                     self.wfile.write(b"data: {}\n\n")
+                    self.wfile.flush()
+                    upstream.release.wait(30)
+                else:
+                    done = {"type": end}
+                    if upstream.usage:
+                        done["response"] = {"usage": {"input_tokens": 70, "output_tokens": 30}}
+                    self.wfile.write(f"data: {json.dumps(done)}\n\n".encode())
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -114,6 +119,7 @@ def upstream():
 
     yield make
     for one in made:
+        one.release.set()
         one.server.shutdown()
         one.server.server_close()
 
@@ -216,6 +222,31 @@ def test_an_answer_without_usage_is_charged_in_full(upstream, budget):
     with Relay("sk-real", MODEL, spent, upstream=up.address) as relay:
         post(relay, request())
     assert totals(spent)[1] > 0 and totals(spent)[2] == 1000
+
+
+@pytest.mark.parametrize("end", ["response.output_text.delta", "response.failed", "error"])
+def test_an_answer_that_does_not_complete_is_not_asked_again(upstream, budget, end):
+    up = upstream(end=end)
+    with Relay("sk-real", MODEL, budget(), upstream=up.address) as relay:
+        assert post(relay, request())[0] == 200
+        status, text = post(relay, request())
+        assert status == 400 and "complete" in text
+    assert len(up.seen) == 1
+
+
+def test_an_answer_that_hit_the_output_limit_is_complete(upstream, budget):
+    up = upstream(end="response.incomplete")
+    with Relay("sk-real", MODEL, budget(), upstream=up.address) as relay:
+        assert [post(relay, request())[0] for _ in range(2)] == [200, 200]
+
+
+def test_an_answer_that_never_ends_is_cut_off(upstream, budget, monkeypatch):
+    monkeypatch.setattr(relay_module, "UPSTREAM_DEADLINE", 0.5)
+    up, spent = upstream(stall=True), budget()
+    with Relay("sk-real", MODEL, spent, upstream=up.address) as relay:
+        assert post(relay, request())[0] == 200
+        assert post(relay, request())[0] == 400
+    assert len(up.seen) == 1 and totals(spent)[2] == 1000
 
 
 def test_the_command_line_accepts_an_openai_model(monkeypatch, tmp_path, capsys):

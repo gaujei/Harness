@@ -8,7 +8,8 @@ and passes on only what a text-and-client-tools conversation with one model need
 - no tool that runs on OpenAI's side (web search, code interpreter, MCP, ...) and nothing
   that would make OpenAI fetch a URL or open a stored file;
 - a token budget kept in a ledger file, so it covers every run until the operator deletes it;
-- no retrying: after one failure upstream, or a spent budget, everything is refused.
+- no retrying: after one failure upstream (including an answer that stops before it says it
+  is complete), or a spent budget, everything is refused.
 
 Before a request is sent the most it could cost is written to the ledger (a token is at
 least one byte of the request; the output is capped), and only what OpenAI then reports
@@ -24,6 +25,7 @@ import http.client
 import json
 import os
 import secrets
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,6 +37,8 @@ MAX_BODY_BYTES = 20_000_000
 MAX_REQUESTS = 200
 MAX_OUTPUT_PER_REQUEST = 32_000
 UPSTREAM_TIMEOUT = 600
+# For one whole answer: the timeout above restarts with every byte.
+UPSTREAM_DEADLINE = 900
 
 _FIELDS = {
     "model", "input", "instructions", "tools", "tool_choice", "stream", "reasoning",
@@ -208,6 +212,7 @@ class Relay:
         self._upstream = upstream or UPSTREAM
         self.token = secrets.token_urlsafe(32)
         self.refused: list[str] = []
+        self._active: socket.socket | None = None
         relay = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -227,7 +232,17 @@ class Relay:
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         return self
 
+    def _abort(self) -> None:
+        """Cut the connection upstream, which ends the read waiting on it."""
+        active = self._active
+        if active is not None:
+            try:
+                active.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def __exit__(self, *exc) -> None:
+        self._abort()
         self._server.shutdown()
         self._server.server_close()
 
@@ -284,6 +299,9 @@ class Relay:
         connection = kind(host, port, timeout=UPSTREAM_TIMEOUT)
         # What to settle at: the whole reservation unless there is reason to know better.
         actual = reserved
+        complete = False
+        deadline = threading.Timer(UPSTREAM_DEADLINE, self._abort)
+        deadline.daemon = True
         try:
             headers = {
                 "Authorization": f"Bearer {self._key}",
@@ -291,6 +309,8 @@ class Relay:
                 "Accept": "text/event-stream",
             }
             connection.connect()
+            self._active = connection.sock
+            deadline.start()
             connection.request("POST", "/v1/responses", data, headers)
             answer = connection.getresponse()
             if answer.status != 200:
@@ -305,13 +325,20 @@ class Relay:
             handler.send_header("Connection", "close")
             handler.end_headers()
             while line := answer.readline():
-                actual = _usage(line) or actual
+                event = _event(line)
+                actual = _usage(event) or actual
+                # "incomplete" is a finished answer too: it reached the output limit.
+                complete |= event.get("type") in ("response.completed", "response.incomplete")
                 handler.wfile.write(line)
                 if line in (b"\n", b"\r\n"):
                     handler.wfile.flush()
+            if not complete:
+                budget.failed = "the answer stopped before it was complete"
         except (OSError, http.client.HTTPException) as exc:
             budget.failed = f"the request did not complete: {type(exc).__name__}"
         finally:
+            deadline.cancel()
+            self._active = None
             connection.close()
             try:
                 budget.settle(reserved, actual)
@@ -319,13 +346,22 @@ class Relay:
                 budget.failed = f"the usage ledger cannot be used: {type(exc).__name__}"
 
 
-def _usage(line: bytes) -> tuple[int, int] | None:
-    """(input, output) tokens if this server-sent line reports them."""
-    if not line.startswith(b"data:") or b'"usage"' not in line:
-        return None
+def _event(line: bytes) -> dict:
+    """What a server-sent data line carries, or nothing."""
+    if not line.startswith(b"data:"):
+        return {}
     try:
-        got = json.loads(line[5:])["response"]["usage"]
-        return int(got["input_tokens"]), int(got["output_tokens"])
+        got = json.loads(line[5:])
+    except (ValueError, RecursionError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _usage(event: dict) -> tuple[int, int] | None:
+    """(input, output) tokens if this event reports them."""
+    try:
+        usage = event["response"]["usage"]
+        return int(usage["input_tokens"]), int(usage["output_tokens"])
     except (ValueError, KeyError, TypeError):
         return None
 
