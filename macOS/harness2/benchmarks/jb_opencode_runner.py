@@ -74,9 +74,10 @@ import secrets
 import shlex
 import shutil
 import socket
+import stat
 import sys
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 from urllib.parse import urlsplit
 
 from .. import config
@@ -109,6 +110,83 @@ PROMPT_SUFFIX = (
     "\n\n---\nThe task's input files are in the `task/` directory. "
     "Save every deliverable file into the `deliverable/` directory."
 )
+# The sandbox has no network, so what a task says to look up is handed over instead.
+REFERENCE_NOTE = (
+    "\nThere is no network access. Copies of the outside sources the task asks you to find "
+    "are in the `reference/` directory."
+)
+
+
+Rubric = tuple[bytes | None, tuple[int, int] | None]
+
+
+def _rubric_mark(task_folder: Path) -> Rubric:
+    """The rubric's bytes and which file it is, taken once per run: moving it afterwards
+    does not turn it into something that may be copied."""
+    try:
+        with open(Path(task_folder).parent / "RUBRICS.json", "rb") as source:
+            info = os.fstat(source.fileno())
+            return source.read(), (info.st_dev, info.st_ino)
+    except FileNotFoundError:
+        return None, None
+
+
+def _reference_contents(root: Path, rubric: Rubric) -> Iterator[tuple[str, bytes]]:
+    """(relative name, bytes) of every file under `root`, refusing anything that could stand
+    for something outside it: a link of either kind, a special file, or the rubric. Each file
+    is checked and read through one descriptor, so what was checked is what is returned."""
+    answers, answers_file = rubric
+
+    def failed(exc: OSError):
+        raise exc
+
+    top = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for folder, dirs, files, here in os.fwalk(".", dir_fd=top, onerror=failed):
+            for name in dirs:
+                if stat.S_ISLNK(os.stat(name, dir_fd=here, follow_symlinks=False).st_mode):
+                    raise ValueError(f"symlink not allowed: {root / folder / name}")
+            for name in sorted(files):
+                path = root / folder / name
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                try:
+                    fd = os.open(name, flags, dir_fd=here)
+                except OSError as exc:
+                    raise ValueError(f"cannot open reference file: {path}: {exc}") from exc
+                with os.fdopen(fd, "rb") as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise ValueError(f"not a plain single-link file: {path}")
+                    data = source.read()
+                is_rubric = (info.st_dev, info.st_ino) == answers_file or data == answers
+                if is_rubric or name.casefold() == "rubrics.json":
+                    raise ValueError(f"the rubric may not be a reference file: {path}")
+                yield path.relative_to(root).as_posix(), data
+    finally:
+        os.close(top)
+
+
+def reference_dir(task_folder: Path, rubric: Rubric | None = None) -> Path | None:
+    """The files the dataset ships for the solver to have searched for, or None. Only this
+    one directory: the task folder's other neighbours hold the rubric."""
+    found = Path(task_folder).parent / "files_required_to_search"
+    if not (found.exists() or found.is_symlink()):
+        return None
+    _require_plain_tree(found)
+    # Every file is checked, not only the first; a directory holding none hands over nothing.
+    count = sum(1 for _ in _reference_contents(found, rubric or _rubric_mark(task_folder)))
+    return found if count else None
+
+
+def _copy_reference(reference: Path, target: Path, rubric: Rubric) -> list[str]:
+    """Copy the reference files, checking again while reading. Returns their names."""
+    target.mkdir()
+    names = []
+    for name, data in _reference_contents(reference, rubric):
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        (target / name).write_bytes(data)
+        names.append(name)
+    return sorted(names)
 
 
 def _require_plain_tree(root: Path) -> None:
@@ -312,6 +390,8 @@ def run_rollout(
     port = _model_port(model)
     _require_plain_tree(task_folder)
     _require_plain_tree(base_harness)
+    rubric = _rubric_mark(task_folder)
+    reference = reference_dir(task_folder, rubric)
     # Checked here because sandbox-exec would turn a missing binary into a solver failure.
     if shutil.which(config.OPENCODE_BIN) is None:
         raise FileNotFoundError(f"opencode not found: {config.OPENCODE_BIN}")
@@ -338,6 +418,10 @@ def run_rollout(
     shutil.copytree(task_folder, work / "task")
     shutil.copytree(base_harness, work / "harness")
     (work / "deliverable").mkdir()
+    suffix = PROMPT_SUFFIX
+    if reference is not None:
+        reference_names = _copy_reference(reference, work / "reference", rubric)
+        suffix += REFERENCE_NOTE
     _install_harness(work / "harness", work)
 
     # Never the shared background server: it would run outside the sandbox.
@@ -345,7 +429,7 @@ def run_rollout(
     argv = [
         "/bin/sh", "-c", _LAUNCH, "sh",
         shutil.which(config.OPENCODE_BIN), str(server_port), model,
-        instructions + PROMPT_SUFFIX,
+        instructions + suffix,
     ]
     extra_env = {k: os.environ[k] for k in _provider_keys(model) if k in os.environ}
     extra_env.update(
@@ -397,6 +481,10 @@ def run_rollout(
             sandbox.kill_leftovers(work)
         finally:
             work.rename(run_dir / "work")
+    if reference is not None:
+        # Marks a score as obtained with more help than the official setup gives.
+        result["reference_files"] = reference_names
+        _atomic_json(run_dir / "result.json", result)
     if result["status"] == "success":
         reason = None
         if _reports_error(run_dir / "stream.jsonl"):

@@ -257,6 +257,9 @@ class TaskResult:
     seed: int | None = None
     status: str = "running"
     inputs: str | None = None
+    # Set when the task hands over reference files: a summary that records no identity
+    # cannot say which of them it was answered with. Not written to the summary.
+    strict_inputs: bool = False
     modes: dict = field(default_factory=dict)
     selections: dict = field(default_factory=dict)
     base: list[str] = field(default_factory=list)
@@ -280,6 +283,14 @@ class TaskResult:
 
 def _task_inputs(adapter: BenchmarkAdapter, task_id: str) -> str | None:
     return runmark.task_inputs(adapter, task_id)
+
+
+def _inputs_stale(recorded: str | None, res: TaskResult) -> bool:
+    """Whether a summary recording `recorded` answered something else than `res` asks.
+    One that records nothing stays reusable, unless the task is strict about it."""
+    if res.inputs is None or recorded == res.inputs:
+        return False
+    return recorded is not None or res.strict_inputs
 
 
 def _merged_status(merged: dict) -> str:
@@ -320,12 +331,7 @@ def _write_summary(summary_path: Path, res: TaskResult) -> None:
             merged = res.to_dict()
             if summary_path.is_file():
                 old = _load_old(summary_path)
-                inputs_changed = (
-                    res.inputs is not None
-                    and old.get("inputs") is not None
-                    and old.get("inputs") != res.inputs
-                )
-                if not inputs_changed:
+                if not _inputs_stale(old.get("inputs"), res):
                     for key in ("modes", "selections"):
                         prev = _modes_of(old) if key == "modes" else dict(old.get(key) or {})
                         prev.update(merged.get(key) or {})
@@ -409,7 +415,7 @@ def _resume(
     if got.get("status") not in ("ok", "partial"):
         return False
     recorded_inputs = got.get("inputs")
-    if recorded_inputs is not None and res.inputs is not None and recorded_inputs != res.inputs:
+    if _inputs_stale(recorded_inputs, res):
         print(
             f"  [{task_id}] task inputs {recorded_inputs} != {res.inputs} -- the task prompt "
             f"or its source files changed since this summary was written; re-running",
@@ -664,6 +670,9 @@ def run_task(
     work.mkdir(parents=True, exist_ok=True)
     summary_path = work / "summary.json"
     res.inputs = _task_inputs(adapter, task_id)
+    reference = getattr(adapter, "reference_files", None)
+    if res.inputs is not None and callable(reference):
+        res.strict_inputs = reference(task_id) is not None
 
     if summary_path.is_file() and _resume(
         summary_path, task_id, k, adapter, runs_root, modes, seed, tag, mode_libs, res

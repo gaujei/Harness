@@ -380,3 +380,144 @@ def test_a_retried_error_is_not_a_failure(tmp_path, events, failed):
     stream = tmp_path / "stream.jsonl"
     stream.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
     assert runner._reports_error(stream) is failed
+
+
+def test_reference_files_are_handed_over_without_the_rubric(rollout, task_folder, tmp_path):
+    reference = task_folder.parent / "files_required_to_search"
+    (reference / "nested").mkdir(parents=True)
+    (reference / "nested" / "products.csv").write_text("sku\n", encoding="utf-8")
+    (task_folder.parent / "RUBRICS.json").write_text("secret", encoding="utf-8")
+    result = rollout("jb_ok")
+    run = tmp_path / "run"
+    assert result["reference_files"] == ["nested/products.csv"]
+    assert result == json.loads((run / "result.json").read_text(encoding="utf-8"))
+    assert (run / "work" / "reference" / "nested" / "products.csv").is_file()
+    assert not list((run / "work").rglob("RUBRICS.json"))
+    record = json.loads((run / "work" / "argv.json").read_text(encoding="utf-8"))
+    assert record["argv"][8].endswith(runner.REFERENCE_NOTE)
+
+
+def test_without_reference_files_nothing_is_added(rollout, tmp_path):
+    result = rollout("jb_ok")
+    work = tmp_path / "run" / "work"
+    assert "reference_files" not in result
+    assert not (work / "reference").exists()
+    record = json.loads((work / "argv.json").read_text(encoding="utf-8"))
+    assert record["argv"][8].endswith(runner.PROMPT_SUFFIX)
+
+
+@pytest.mark.parametrize("linked", ["directory", "file", "dangling"])
+def test_linked_reference_files_are_refused(rollout, task_folder, tmp_path, linked):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "answers.csv").write_text("x\n", encoding="utf-8")
+    reference = task_folder.parent / "files_required_to_search"
+    if linked == "file":
+        reference.mkdir()
+        (reference / "a.csv").symlink_to(outside / "answers.csv")
+    else:
+        reference.symlink_to(outside if linked == "directory" else tmp_path / "nowhere")
+    with pytest.raises((ValueError, FileNotFoundError)):
+        rollout("jb_ok")
+    assert not (tmp_path / "run").exists()
+
+
+def test_reference_files_are_part_of_the_task_identity(tmp_path):
+    from harness2.benchmarks.jobbench import JobBenchAdapter
+    from harness2.core import runmark
+
+    task = tmp_path / "data" / "prof" / "task1"
+    (task / "task_folder").mkdir(parents=True)
+    (task / "task_folder" / "TASK_INSTRUCTIONS.txt").write_text("Do it.", encoding="utf-8")
+    adapter = JobBenchAdapter(tmp_path / "data", runs_root=tmp_path / "runs")
+
+    def identity():
+        return runmark.task_inputs(adapter, "prof/task1")
+
+    plain = identity()
+    assert plain == runmark.inputs_fingerprint("Do it.", task / "task_folder")
+    reference = task / "files_required_to_search"
+    reference.mkdir()
+    (reference / "a.csv").write_text("1\n", encoding="utf-8")
+    given = identity()
+    (reference / "a.csv").write_text("2\n", encoding="utf-8")
+    assert len({plain, given, identity()}) == 3
+
+
+@pytest.mark.parametrize("trap", ["hardlink", "renamed_rubric", "copied_rubric", "fifo"])
+def test_reference_files_that_could_give_away_answers_are_refused(
+    rollout, task_folder, tmp_path, trap
+):
+    rubric = task_folder.parent / "RUBRICS.json"
+    rubric.write_text("secret", encoding="utf-8")
+    reference = task_folder.parent / "files_required_to_search"
+    reference.mkdir()
+    if trap == "hardlink":
+        os.link(rubric, reference / "notes.csv")
+    elif trap == "renamed_rubric":
+        (reference / "rubrics.JSON").write_text("other", encoding="utf-8")
+    elif trap == "copied_rubric":
+        (reference / "notes.csv").write_text("secret", encoding="utf-8")
+    else:
+        os.mkfifo(reference / "pipe")
+    with pytest.raises(ValueError):
+        rollout("jb_ok")
+    assert not (tmp_path / "run").exists()
+
+
+def test_refused_reference_files_do_not_read_as_no_identity(tmp_path):
+    from harness2.benchmarks.jobbench import JobBenchAdapter
+    from harness2.core import runmark
+
+    task = tmp_path / "data" / "prof" / "task1"
+    (task / "task_folder").mkdir(parents=True)
+    (task / "task_folder" / "TASK_INSTRUCTIONS.txt").write_text("Do it.", encoding="utf-8")
+    (task / "files_required_to_search").symlink_to(tmp_path / "nowhere")
+    adapter = JobBenchAdapter(tmp_path / "data", runs_root=tmp_path / "runs")
+    with pytest.raises((ValueError, FileNotFoundError)):
+        runmark.task_inputs(adapter, "prof/task1")
+
+
+def test_a_rubric_moved_in_after_the_check_is_refused(rollout, task_folder, tmp_path, monkeypatch):
+    rubric = task_folder.parent / "RUBRICS.json"
+    rubric.write_text("secret", encoding="utf-8")
+    reference = task_folder.parent / "files_required_to_search"
+    reference.mkdir()
+    (reference / "a.csv").write_text("1\n", encoding="utf-8")
+    copy = runner._copy_reference
+
+    def swap_then_copy(*args):
+        rubric.rename(reference / "notes.csv")
+        rubric.write_text("something else", encoding="utf-8")
+        return copy(*args)
+
+    monkeypatch.setattr(runner, "_copy_reference", swap_then_copy)
+    with pytest.raises(ValueError, match="rubric"):
+        rollout("jb_ok")
+    assert not list((tmp_path / "run").rglob("notes.csv"))
+
+
+@pytest.mark.parametrize("name", [".DS_Store", "a.pyc", "__pycache__/data.csv"])
+def test_every_reference_file_is_part_of_the_task_identity(tmp_path, name):
+    from harness2.benchmarks.jobbench import JobBenchAdapter
+    from harness2.core import runmark
+
+    task = tmp_path / "data" / "prof" / "task1"
+    (task / "task_folder").mkdir(parents=True)
+    (task / "task_folder" / "TASK_INSTRUCTIONS.txt").write_text("Do it.", encoding="utf-8")
+    given = task / "files_required_to_search" / name
+    given.parent.mkdir(parents=True)
+    adapter = JobBenchAdapter(tmp_path / "data", runs_root=tmp_path / "runs")
+    seen = []
+    for text in ("1", "2"):
+        given.write_text(text, encoding="utf-8")
+        seen.append(runmark.task_inputs(adapter, "prof/task1"))
+    assert seen[0] != seen[1]
+
+
+def test_an_empty_reference_directory_counts_for_nothing(rollout, task_folder, tmp_path):
+    (task_folder.parent / "files_required_to_search" / "nested").mkdir(parents=True)
+    assert runner.reference_dir(task_folder) is None
+    result = rollout("jb_ok")
+    assert "reference_files" not in result
+    assert not (tmp_path / "run" / "work" / "reference").exists()

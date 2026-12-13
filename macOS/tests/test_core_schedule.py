@@ -164,3 +164,27 @@ class TestScheduleFunctions:
 # Import fixtures and pytest
 import pytest
 from tests.conftest import sample_bench_spec
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_summary_without_identity_is_stale_only_for_a_strict_task(tmp_path, strict):
+    import json
+
+    from harness2.core import schedule
+
+    path = tmp_path / "summary.json"
+    path.write_text(
+        json.dumps(
+            {"status": "failed", "modes": {"agg": {"ok": True}}, "selections": {"agg": {}}}
+        ),
+        encoding="utf-8",
+    )
+    res = schedule.TaskResult(task_id="t", domain="d", k=1, inputs="new", strict_inputs=strict)
+    assert schedule._inputs_stale(None, res) is strict
+    assert not schedule._inputs_stale("new", res)
+    assert schedule._inputs_stale("old", res)
+    schedule._write_summary(path, res)
+    written = json.loads(path.read_text(encoding="utf-8"))
+    # A stale record's modes must not come back under the new identity.
+    assert ("agg" in written["modes"]) is not strict
+    assert "strict_inputs" not in written

@@ -67,14 +67,15 @@ def fingerprint(harness_dir: Path | None) -> str:
     return h.hexdigest()[:16]
 
 
-def inputs_fingerprint(task_prompt: str, files_dir: Path | None) -> str:
+def inputs_fingerprint(task_prompt: str, files_dir: Path | None, *, every: bool = False) -> str:
     """A stable digest of what the agent was asked and what it was given.
 
     `task_prompt` is the model-visible task text (adapters already strip the answer key and the
     grading criteria from it, so those never enter the digest); `files_dir` is the source
     material from `BenchmarkAdapter.task_files`, walked in sorted order and hashed by relative
     path plus bytes. An adapter that exposes neither still digests to a stable value, so callers
-    need no special case.
+    need no special case. `every` also hashes the files normally ignored as litter, for a
+    directory that is handed over whole.
     """
     h = hashlib.sha1()
     h.update(b"prompt\0")
@@ -83,7 +84,7 @@ def inputs_fingerprint(task_prompt: str, files_dir: Path | None) -> str:
     root = Path(files_dir) if files_dir is not None else None
     if root is not None and root.is_dir():
         for p in sorted(root.rglob("*")):
-            if not p.is_file() or _ignored(p):
+            if not p.is_file() or (not every and _ignored(p)):
                 continue
             h.update(str(p.relative_to(root)).encode())
             h.update(b"\0")
@@ -197,6 +198,10 @@ __all__ = [
 def task_inputs(adapter, task_id: str) -> str | None:
     """The task's own identity: its model-visible prompt plus its source material.
 
+    An adapter that hands the agent more than its task files names that directory with
+    `reference_files`; without one the digest is what it would be anyway. A directory that is
+    there but refused raises: "no identity" would let an earlier result be reused.
+
     `None` when the adapter cannot supply them, which keeps the summary check off rather than
     turning a missing task into a spurious invalidation.
     """
@@ -206,4 +211,8 @@ def task_inputs(adapter, task_id: str) -> str | None:
         files_dir = files(task_id) if callable(files) else None
     except (OSError, RuntimeError, ValueError):
         return None
+    extra = getattr(adapter, "reference_files", None)
+    extra_dir = extra(task_id) if callable(extra) else None
+    if extra_dir is not None:
+        prompt = f"{prompt}\0reference\0{inputs_fingerprint('', extra_dir, every=True)}"
     return inputs_fingerprint(prompt, files_dir)
