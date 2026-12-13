@@ -47,7 +47,7 @@ MAX_RETRIES = 3
 TIMEOUT_PER_RUBRIC = 600
 TIMEOUT = 3600
 MAX_RSS_BYTES = 4 * 1024**3  # the judge reads solver-written files outside any sandbox
-CACHE_VERSION = 2  # change it when a stored report can no longer be trusted
+CACHE_VERSION = 3  # change it when a stored report can no longer be trusted
 # Judges running at once, however many selections are being scored: they share one model.
 _slots = threading.BoundedSemaphore(2)
 

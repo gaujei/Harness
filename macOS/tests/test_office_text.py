@@ -259,3 +259,110 @@ def test_deliverables_show_office_text_and_describe_what_cannot_be_read(tmp_path
     assert files["scan.pdf"] == "(binary file, 6 bytes)"
     monkeypatch.setattr(jobbench, "OFFICE_MAX_BYTES", 100)
     assert adapter.deliverable_files(tmp_path)["book.XLSX"].startswith("(file too large")
+
+
+C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
+BARS = '<conditionalFormatting sqref="D5:D21"><cfRule type="dataBar"/></conditionalFormatting>'
+CELLS = '<sheetData><row r="5"><c r="D5"><v>1</v></c></row>'
+CELLS += '<row r="6"><c r="D6"><v>2</v></c><c r="D7" s="1"/></row></sheetData>'
+CHART = f'<c:chart {C} r:id="rId1"/>'
+PLACED = f"<wsDr {R}><twoCellAnchor>{CHART}</twoCellAnchor></wsDr>"
+MANIFEST = (
+    '<Types><Override PartName="/xl/workbook.xml" ContentType="application/'
+    'vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>'
+)
+SERIES = (
+    "<c:ser><c:val><c:numRef><c:f>Dashboard!$D$5:$D$6</c:f></c:numRef></c:val></c:ser>"
+)
+
+
+def _rel(target: str) -> str:
+    return f'<Relationships><Relationship Id="rId1" Target="{target}"/></Relationships>'
+
+
+def _visual_parts(
+    sheet_name="Dashboard", cells=CELLS, rules="", placed=True, drawing=PLACED, series=SERIES
+) -> dict:
+    reference = '<drawing r:id="rId1"/>' if placed else ""
+    return {
+        "[Content_Types].xml": MANIFEST,
+        "xl/workbook.xml": f"<workbook {S} {R}><sheets>"
+        f'<sheet name="{sheet_name}" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": _rel("worksheets/sheet1.xml"),
+        "xl/worksheets/sheet1.xml": f"<worksheet {S} {R}>{cells}{rules}{reference}</worksheet>",
+        "xl/worksheets/_rels/sheet1.xml.rels": _rel("../drawings/drawing1.xml"),
+        "xl/drawings/drawing1.xml": drawing,
+        "xl/drawings/_rels/drawing1.xml.rels": _rel("/xl/charts/chart1.xml"),
+        "xl/charts/chart1.xml": f"<c:chartSpace {C}><c:title><c:t>Returns</c:t></c:title>"
+        f"<c:barChart>{series}</c:barChart></c:chartSpace>",
+    }
+
+
+def _visuals(**kwargs) -> str:
+    return office_text.workbook_visuals(_zip(_visual_parts(**kwargs)))
+
+
+def test_workbook_visuals_names_charts_and_conditional_formats():
+    found = _visuals(rules=BARS)
+    assert "## Sheet: 'Dashboard'" in found
+    assert "conditional format 'dataBar' on 'D5:D21' (cells with content there: 2)" in found
+    assert "chart (barChart), titles 'Returns', data 'Dashboard!$D$5:$D$6'" in found
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"placed": False},  # the sheet does not use its drawing
+        {"drawing": "<wsDr/>"},  # the drawing places nothing
+        {"drawing": f"<wsDr {R}>{CHART}</wsDr>"},  # the chart is in no anchor
+        {"series": ""},  # a chart with no data
+    ],
+)
+def test_workbook_visuals_leaves_out_charts_nobody_would_see(kwargs):
+    assert _visuals(**kwargs) == ""
+
+
+def test_workbook_visuals_leaves_out_formats_on_empty_cells():
+    assert _visuals(cells="<sheetData/>", rules=BARS, placed=False) == ""
+
+
+def test_workbook_without_visuals_gives_nothing():
+    assert _visuals(placed=False) == ""
+
+
+def test_workbook_visuals_ignores_blank_cells():
+    blank = '<sheetData><row r="5"><c r="D5" t="str"><v> </v></c></row></sheetData>'
+    assert _visuals(cells=blank, rules=BARS, placed=False) == ""
+
+
+@pytest.mark.parametrize("manifest", [None, "<Types/>"])
+def test_workbook_visuals_needs_an_excel_package(manifest):
+    parts = _visual_parts()
+    del parts["[Content_Types].xml"]
+    if manifest:
+        parts["[Content_Types].xml"] = manifest
+    with pytest.raises(ValueError):
+        office_text.workbook_visuals(_zip(parts))
+
+
+def test_workbook_visuals_keeps_solver_names_on_one_line_and_is_bounded(monkeypatch):
+    monkeypatch.setattr(office_text, "MAX_VISUAL_RULES", 5000)
+    found = _visuals(sheet_name="a&#10;- chart (barChart)", rules=BARS * 5000, placed=False)
+    assert found.startswith("## Sheet: 'a\\n- chart (barChart)'\n")
+    assert found.endswith("(truncated)\n")
+    assert len(found) <= office_text.MAX_VISUAL_CHARS + 20
+
+
+def test_workbook_visuals_share_one_allowance():
+    data = _zip(_visual_parts())
+    allowance = office_text.Allowance(2000)
+    assert office_text.workbook_visuals(data, allowance)
+    with pytest.raises(ValueError):
+        for _ in range(5):
+            office_text.workbook_visuals(data, allowance)
+
+
+@pytest.mark.parametrize("data", [b"not a zip", _zip({"xl/workbook.xml": "<!DOCTYPE a><a/>"})])
+def test_workbook_visuals_refuses_unreadable_files(data):
+    with pytest.raises(ValueError):
+        office_text.workbook_visuals(data)

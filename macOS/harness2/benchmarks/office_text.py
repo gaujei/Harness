@@ -25,8 +25,10 @@ runs in the host process, so nothing here may take more than linear time in the 
 
 from __future__ import annotations
 
+import bisect
 import io
 import posixpath
+import re
 import zipfile
 from typing import Callable
 from xml.parsers import expat
@@ -56,11 +58,19 @@ class _Output:
         self.room -= len(text)
 
 
+class Allowance:
+    """Unpacked XML that may still be parsed, shared by the files of one job."""
+
+    def __init__(self, left: int) -> None:
+        self.left = left
+
+
 class _Archive:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, shared: Allowance | None = None) -> None:
         self._zip = zipfile.ZipFile(io.BytesIO(data))
         self._members = {info.filename: info for info in self._zip.infolist()}
         self._budget = MAX_XML_BYTES
+        self._shared = shared
 
     def __contains__(self, name: str) -> bool:
         return name in self._members
@@ -94,7 +104,9 @@ class _Archive:
         with self._zip.open(info) as stream:
             while chunk := stream.read(64 * 1024):
                 self._budget -= len(chunk)
-                if self._budget < 0:
+                if self._shared is not None:
+                    self._shared.left -= len(chunk)
+                if self._budget < 0 or (self._shared is not None and self._shared.left < 0):
                     raise ValueError("too large unpacked")
                 parser.Parse(chunk, False)
         parser.Parse(b"", True)
@@ -278,3 +290,249 @@ def office_text(data: bytes, suffix: str, max_chars: int) -> tuple[str, bool]:
     except Exception as exc:  # a malformed file can fail in many ways; none may end the run
         raise ValueError(f"{type(exc).__name__}: {exc}") from exc
     return "".join(out.parts), out.truncated
+
+
+# What a text rendering of a workbook leaves out: whether it has charts or coloured cells.
+# Only what a reader of the workbook would see is listed: a chart must be placed on a sheet and
+# have data, a conditional format must cover a cell that holds something.
+MAX_VISUAL_CHARS = 8_000
+MAX_VISUAL_RULES = 50  # conditional formats looked at in one workbook
+MAX_RULE_RANGES = 20  # cell ranges looked at in one of them
+_CHART_KINDS = {
+    "areaChart", "area3DChart", "barChart", "bar3DChart", "bubbleChart", "doughnutChart",
+    "lineChart", "line3DChart", "ofPieChart", "pieChart", "pie3DChart", "radarChart",
+    "scatterChart", "stockChart", "surfaceChart", "surface3DChart",
+}
+_ANCHORS = {"twoCellAnchor", "oneCellAnchor", "absoluteAnchor"}
+_MAIN_TYPES = ("sheet.main+xml", "sheet.macroEnabled.main+xml")
+_CELL = re.compile(r"\$?([A-Z]{1,3})\$?([0-9]{1,7})")
+
+
+def _relation_id(attrs: dict, name: str = "id") -> str:
+    """The value of the prefixed `id` or `embed` attribute (usually `r:id`)."""
+    return next(
+        (v for k, v in attrs.items() if k.endswith(f":{name}") and not k.startswith("xmlns")), ""
+    )
+
+
+def _related(archive: _Archive, part: str) -> dict[str, str]:
+    """Relationship id to the part that `part` refers to with it."""
+    folder, _, file = part.rpartition("/")
+    rels = f"{folder}/_rels/{file}.rels"
+    found: dict[str, str] = {}
+    if rels not in archive:
+        return found
+
+    def start(tag: str, attrs: dict) -> None:
+        if tag == "Relationship" and attrs.get("TargetMode") != "External":
+            target = attrs.get("Target", "")
+            path = target.lstrip("/") if target.startswith("/") else f"{folder}/{target}"
+            path = posixpath.normpath(path)
+            if path in archive and len(found) < MAX_PAGES:
+                found[attrs.get("Id", "")] = path
+
+    archive.parse(rels, start, lambda tag: None, lambda data: None)
+    return found
+
+
+def _shown(value: str) -> str:
+    """A name chosen by the solver, kept to one short quoted line."""
+    return repr(value[:100])
+
+
+def _cell(ref: str) -> tuple[int, int] | None:
+    """(column, row) of an A1 reference."""
+    found = _CELL.fullmatch(ref)
+    if not found:
+        return None
+    column = 0
+    for letter in found[1]:
+        column = column * 26 + ord(letter) - ord("A") + 1
+    return column, int(found[2])
+
+
+def _filled(columns: dict[int, list[int]], sqref: str) -> int:
+    """How many of the cells in `columns` (sorted row numbers) lie in the ranges of `sqref`."""
+    total = 0
+    for area in sqref[:1000].split()[:MAX_RULE_RANGES]:
+        first, _, last = area.partition(":")
+        a, b = _cell(first), _cell(last or first)
+        if a is None or b is None:
+            continue
+        for column, rows in columns.items():
+            if a[0] <= column <= b[0]:
+                total += bisect.bisect_right(rows, b[1]) - bisect.bisect_left(rows, a[1])
+    return total
+
+
+def _sheet_visuals(archive: _Archive, name: str) -> tuple[list[tuple[str, str]], str, dict]:
+    """(conditional formats as (type, cells), drawing relationship id, filled cells)."""
+    rules: list[tuple[str, str]] = []
+    columns: dict[int, list[int]] = {}
+    cells, drawing, at = "", "", None
+    collecting = ""
+
+    def start(tag: str, attrs: dict) -> None:
+        nonlocal cells, drawing, at, collecting
+        if tag == "c":
+            at = _cell(attrs.get("r", ""))
+        elif at is not None and tag in ("v", "f", "t"):
+            collecting = tag
+        elif tag == "conditionalFormatting":
+            cells = attrs.get("sqref", "")
+        elif tag == "cfRule" and cells and len(rules) < MAX_VISUAL_RULES:
+            rules.append((attrs.get("type", "?"), cells))
+        elif tag == "drawing":
+            drawing = _relation_id(attrs)
+
+    def end(tag: str) -> None:
+        nonlocal cells, at, collecting
+        if tag == collecting:
+            collecting = ""
+        elif tag == "c":
+            at = None
+        elif tag == "conditionalFormatting":
+            cells = ""
+
+    def text(data: str) -> None:
+        nonlocal at
+        if collecting and at is not None and data.strip():
+            columns.setdefault(at[0], []).append(at[1])
+            at = None  # counted once
+
+    archive.parse(name, start, end, text)
+    for rows in columns.values():
+        rows.sort()
+    return rules, drawing, columns
+
+
+def _placed(archive: _Archive, drawing: str) -> list[tuple[str, str]]:
+    """(kind, part) of the charts and pictures the drawing actually places."""
+    used: list[tuple[str, str]] = []
+    anchored = 0
+
+    def start(tag: str, attrs: dict) -> None:
+        nonlocal anchored
+        if tag in _ANCHORS:
+            anchored += 1
+        elif anchored and len(used) < MAX_PAGES:
+            if tag == "chart":
+                used.append(("chart", _relation_id(attrs)))
+            elif tag == "blip":
+                used.append(("picture", _relation_id(attrs, "embed")))
+
+    def end(tag: str) -> None:
+        nonlocal anchored
+        if tag in _ANCHORS:
+            anchored -= 1
+
+    archive.parse(drawing, start, end, lambda data: None)
+    targets = _related(archive, drawing)
+    return [(kind, targets[r]) for kind, r in used if r in targets]
+
+
+def _chart(archive: _Archive, name: str) -> str:
+    """One line about the chart, "" when it has no series with data."""
+    kinds: list[str] = []
+    refs: list[str] = []
+    titles: list[str] = []  # of the chart and of its axes
+    title: list[str] = []
+    ref: list[str] = []
+    in_title = in_values = series = 0
+    collecting = ""
+
+    def start(tag: str, attrs: dict) -> None:
+        nonlocal in_title, in_values, collecting
+        if tag in _CHART_KINDS and tag not in kinds:
+            kinds.append(tag)
+        elif tag == "title":
+            in_title += 1
+        elif tag in ("val", "yVal"):
+            in_values += 1
+        elif tag == "f" or (tag == "v" and in_values) or (tag == "t" and in_title):
+            collecting = tag
+            ref.clear()
+
+    def end(tag: str) -> None:
+        nonlocal in_title, in_values, collecting
+        if tag == "title":
+            in_title -= 1
+            if title and len(titles) < 4:
+                titles.append("".join(title))
+            title.clear()
+        elif tag in ("val", "yVal"):
+            in_values -= 1
+        elif tag == collecting:
+            if tag == "f" and len(refs) < 12:
+                refs.append("".join(ref))
+            collecting = ""
+
+    def text(data: str) -> None:
+        nonlocal series
+        if collecting in ("f", "v") and in_values and data.strip():
+            series += 1
+        if collecting == "f":
+            ref.append(data)
+        elif collecting == "t" and sum(map(len, title)) < 100:
+            title.append(data[:100])
+
+    archive.parse(name, start, end, text)
+    if not kinds or not series:
+        return ""
+    line = f"chart ({', '.join(kinds)})"
+    if titles:
+        line += ", titles " + ", ".join(_shown(t) for t in titles)
+    if refs:
+        line += ", data " + ", ".join(_shown(r) for r in refs)
+    return line
+
+
+def _declares_workbook(archive: _Archive) -> bool:
+    """Whether the package's manifest names a workbook, without which Excel opens nothing."""
+    found = False
+
+    def start(tag: str, attrs: dict) -> None:
+        nonlocal found
+        if tag == "Override" and attrs.get("PartName") == "/xl/workbook.xml":
+            found = found or attrs.get("ContentType", "").endswith(_MAIN_TYPES)
+
+    if "[Content_Types].xml" in archive:
+        archive.parse("[Content_Types].xml", start, lambda tag: None, lambda data: None)
+    return found
+
+
+def workbook_visuals(data: bytes, shared: Allowance | None = None) -> str:
+    """The charts, pictures and conditional formats of a workbook, sheet by sheet; "" when it
+    has none. Raises ValueError when the file cannot be read, or `shared` runs out."""
+    out = _Output(MAX_VISUAL_CHARS)
+    rules_left = MAX_VISUAL_RULES
+    try:
+        archive = _Archive(data, shared)
+        if not _declares_workbook(archive):
+            raise ValueError("not an Excel package")
+        for attrs, sheet in _ordered_parts(archive, "xl/workbook.xml", "sheet"):
+            found = _Output(MAX_VISUAL_CHARS)
+            try:
+                rules, drawing, columns = _sheet_visuals(archive, sheet)
+                for kind, cells in rules[:rules_left]:
+                    filled = _filled(columns, cells)
+                    if filled:
+                        found.add(
+                            f"- conditional format {_shown(kind)} on {_shown(cells)} "
+                            f"(cells with content there: {filled})\n"
+                        )
+                rules_left -= len(rules[:rules_left])
+                target = _related(archive, sheet).get(drawing) if drawing else None
+                for kind, part in _placed(archive, target) if target else []:
+                    if kind == "picture":
+                        found.add("- embedded picture\n")
+                    elif line := _chart(archive, part):
+                        found.add(f"- {line}\n")
+            finally:  # what was found before the limit is still shown
+                if found.parts:
+                    out.add(f"## Sheet: {_shown(attrs.get('name', ''))}\n" + "".join(found.parts))
+    except _Full:
+        out.parts.append("\n(truncated)\n")
+    except Exception as exc:  # as in office_text
+        raise ValueError(f"{type(exc).__name__}: {exc}") from exc
+    return "".join(out.parts)

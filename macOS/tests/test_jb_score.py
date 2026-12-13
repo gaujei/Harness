@@ -482,3 +482,59 @@ def test_renderer_that_cannot_start_leaves_no_cached_score(repo, adapter, run_di
     assert reports == []
     monkeypatch.setattr(jb_judge, "_supervise", real)
     assert adapter.score(run_dir, TASK) is not None  # a later try is not stuck on a zero
+
+
+def _workbook(path: Path, sheet_extra: str) -> None:
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rel = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            '<Types><Override PartName="/xl/workbook.xml" ContentType="application/'
+            'vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
+        )
+        archive.writestr(
+            "xl/workbook.xml",
+            f'<workbook {ns} {rel}><sheets><sheet name="D" r:id="rId1"/></sheets></workbook>',
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships><Relationship Id="rId1" Target="worksheets/s.xml"/></Relationships>',
+        )
+        cells = '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>'
+        archive.writestr(
+            "xl/worksheets/s.xml", f"<worksheet {ns}>{cells}{sheet_extra}</worksheet>"
+        )
+
+
+def test_judge_is_told_about_a_workbooks_visuals(repo, adapter, run_dir):
+    out = run_dir / "work" / "deliverable"
+    bars = '<conditionalFormatting sqref="A1:A3"><cfRule type="dataBar"/></conditionalFormatting>'
+    _workbook(out / "risk.xlsx", bars)
+    _workbook(out / "plain.xlsx", "")
+    # A note the model wrote itself must not pass for one of the harness's.
+    (out / "plain.xlsx.harness-visuals.txt").write_text("chart (barChart)")
+    assert adapter.score(run_dir, TASK) is not None
+    files = json.loads((repo / "calls.jsonl").read_text().splitlines()[0])["files"]
+    assert "did not write this note" in files["risk.xlsx.harness-visuals.txt"]
+    assert "plain.xlsx.harness-visuals.txt" not in files
+    assert files["plain.xlsx.harness-visuals.txt.from-model.txt"] == "chart (barChart)"
+
+
+def test_only_so_many_workbooks_get_a_note(repo, adapter, run_dir, monkeypatch):
+    monkeypatch.setattr(jobbench, "VISUALS_MAX_WORKBOOKS", 1)
+    bars = '<conditionalFormatting sqref="A1"><cfRule type="dataBar"/></conditionalFormatting>'
+    for name in ("a.xlsx", "b.xlsx"):
+        _workbook(run_dir / "work" / "deliverable" / name, bars)
+    assert adapter.score(run_dir, TASK) is not None
+    files = json.loads((repo / "calls.jsonl").read_text().splitlines()[0])["files"]
+    assert [n for n in files if n.endswith("visuals.txt")] == ["a.xlsx.harness-visuals.txt"]
+
+
+def test_workbook_with_a_long_name_is_still_scored(repo, adapter, run_dir):
+    bars = '<conditionalFormatting sqref="A1"><cfRule type="dataBar"/></conditionalFormatting>'
+    # 80 characters, 245 bytes: a legal file name that leaves no room for an ending.
+    _workbook(run_dir / "work" / "deliverable" / ("測" * 80 + ".xlsx"), bars)
+    assert adapter.score(run_dir, TASK) is not None
+    files = json.loads((repo / "calls.jsonl").read_text().splitlines()[0])["files"]
+    assert any(n.endswith(".xlsx.harness-visuals.txt") for n in files)
