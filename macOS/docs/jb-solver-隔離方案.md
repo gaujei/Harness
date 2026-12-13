@@ -95,4 +95,4 @@
 
 ## 資料集附的參考資料
 
-有些題目要求 solver 上網找資料，但沙箱不開網路。`task_folder` 旁的 `files_required_to_search/` 這一個目錄會複製到工作目錄的 `reference/`（原目錄仍不可讀，評分標準不會複製；內含符號連結就拒絕啟動）。內容計入任務指紋，`result.json` 的 `reference_files` 記錄檔名。這比官方條件寬鬆，成績不能直接比較。
+有些題目要求 solver 上網找資料，但沙箱不開網路。`task_folder` 旁的 `files_required_to_search/` 這一個目錄會複製到工作目錄的 `reference/`（原目錄仍不可讀，評分標準不會複製；內含符號連結、硬連結、特殊檔案或評分標準就拒絕啟動，且舊結果不沿用）。內容計入任務指紋，`result.json` 的 `reference_files` 記錄檔名。這比官方條件寬鬆，成績不能直接比較。

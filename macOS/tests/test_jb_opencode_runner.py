@@ -442,3 +442,37 @@ def test_reference_files_are_part_of_the_task_identity(tmp_path):
     given = identity()
     (reference / "a.csv").write_text("2\n", encoding="utf-8")
     assert len({plain, given, identity()}) == 3
+
+
+@pytest.mark.parametrize("trap", ["hardlink", "renamed_rubric", "copied_rubric", "fifo"])
+def test_reference_files_that_could_give_away_answers_are_refused(
+    rollout, task_folder, tmp_path, trap
+):
+    rubric = task_folder.parent / "RUBRICS.json"
+    rubric.write_text("secret", encoding="utf-8")
+    reference = task_folder.parent / "files_required_to_search"
+    reference.mkdir()
+    if trap == "hardlink":
+        os.link(rubric, reference / "notes.csv")
+    elif trap == "renamed_rubric":
+        (reference / "rubrics.JSON").write_text("other", encoding="utf-8")
+    elif trap == "copied_rubric":
+        (reference / "notes.csv").write_text("secret", encoding="utf-8")
+    else:
+        os.mkfifo(reference / "pipe")
+    with pytest.raises(ValueError):
+        rollout("jb_ok")
+    assert not (tmp_path / "run").exists()
+
+
+def test_refused_reference_files_do_not_read_as_no_identity(tmp_path):
+    from harness2.benchmarks.jobbench import JobBenchAdapter
+    from harness2.core import runmark
+
+    task = tmp_path / "data" / "prof" / "task1"
+    (task / "task_folder").mkdir(parents=True)
+    (task / "task_folder" / "TASK_INSTRUCTIONS.txt").write_text("Do it.", encoding="utf-8")
+    (task / "files_required_to_search").symlink_to(tmp_path / "nowhere")
+    adapter = JobBenchAdapter(tmp_path / "data", runs_root=tmp_path / "runs")
+    with pytest.raises((ValueError, FileNotFoundError)):
+        runmark.task_inputs(adapter, "prof/task1")

@@ -74,9 +74,10 @@ import secrets
 import shlex
 import shutil
 import socket
+import stat
 import sys
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 from urllib.parse import urlsplit
 
 from .. import config
@@ -116,6 +117,40 @@ REFERENCE_NOTE = (
 )
 
 
+def _reference_contents(root: Path, rubric: Path) -> Iterator[tuple[str, bytes]]:
+    """(relative name, bytes) of every file under `root`, refusing anything that could stand
+    for something outside it: a link of either kind, a special file, or the rubric. Each file
+    is checked and read through one descriptor, so what was checked is what is returned."""
+    answers = rubric.read_bytes() if rubric.is_file() else None
+
+    def failed(exc: OSError):
+        raise exc
+
+    top = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for folder, dirs, files, here in os.fwalk(".", dir_fd=top, onerror=failed):
+            for name in dirs:
+                if stat.S_ISLNK(os.stat(name, dir_fd=here, follow_symlinks=False).st_mode):
+                    raise ValueError(f"symlink not allowed: {root / folder / name}")
+            for name in sorted(files):
+                path = root / folder / name
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                try:
+                    fd = os.open(name, flags, dir_fd=here)
+                except OSError as exc:
+                    raise ValueError(f"cannot open reference file: {path}: {exc}") from exc
+                with os.fdopen(fd, "rb") as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise ValueError(f"not a plain single-link file: {path}")
+                    data = source.read()
+                if name.casefold() == "rubrics.json" or data == answers:
+                    raise ValueError(f"the rubric may not be a reference file: {path}")
+                yield path.relative_to(root).as_posix(), data
+    finally:
+        os.close(top)
+
+
 def reference_dir(task_folder: Path) -> Path | None:
     """The files the dataset ships for the solver to have searched for, or None. Only this
     one directory: the task folder's other neighbours hold the rubric."""
@@ -123,7 +158,20 @@ def reference_dir(task_folder: Path) -> Path | None:
     if not (found.exists() or found.is_symlink()):
         return None
     _require_plain_tree(found)
+    for _ in _reference_contents(found, found.parent / "RUBRICS.json"):
+        pass
     return found
+
+
+def _copy_reference(reference: Path, target: Path) -> list[str]:
+    """Copy the reference files, checking again while reading. Returns their names."""
+    target.mkdir()
+    names = []
+    for name, data in _reference_contents(reference, reference.parent / "RUBRICS.json"):
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        (target / name).write_bytes(data)
+        names.append(name)
+    return sorted(names)
 
 
 def _require_plain_tree(root: Path) -> None:
@@ -356,7 +404,7 @@ def run_rollout(
     (work / "deliverable").mkdir()
     suffix = PROMPT_SUFFIX
     if reference is not None:
-        shutil.copytree(reference, work / "reference")
+        reference_names = _copy_reference(reference, work / "reference")
         suffix += REFERENCE_NOTE
     _install_harness(work / "harness", work)
 
@@ -419,9 +467,7 @@ def run_rollout(
             work.rename(run_dir / "work")
     if reference is not None:
         # Marks a score as obtained with more help than the official setup gives.
-        result["reference_files"] = sorted(
-            p.relative_to(reference).as_posix() for p in reference.rglob("*") if p.is_file()
-        )
+        result["reference_files"] = reference_names
         _atomic_json(run_dir / "result.json", result)
     if result["status"] == "success":
         reason = None
