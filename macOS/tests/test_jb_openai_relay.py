@@ -284,3 +284,25 @@ def test_paid_use_must_be_set_up(monkeypatch):
     assert "sk-piped" not in "".join(os.environ.values())
     monkeypatch.setattr(relay_module, "_budget", None)
     monkeypatch.setattr(relay_module, "_key", "")
+
+
+@pytest.mark.parametrize("source", ["file", "named_pipe"])
+def test_a_key_that_has_a_path_is_refused(tmp_path, monkeypatch, source):
+    monkeypatch.setattr(relay_module, "_budget", None)
+    path = tmp_path / "key"
+    if source == "file":
+        path.write_text("sk-file\n", encoding="utf-8")
+    else:
+        os.mkfifo(path)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        for name, value in (("KEY_FD", descriptor), ("MAX_INPUT_TOKENS", 1), ("MAX_OUTPUT_TOKENS", 1)):
+            monkeypatch.setenv(f"HARNESS2_OPENAI_{name}", str(value))
+        with pytest.raises(ValueError, match="pipe"):
+            relay_module.configured()
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+    assert relay_module._budget is None

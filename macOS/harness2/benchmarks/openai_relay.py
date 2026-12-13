@@ -26,6 +26,7 @@ import json
 import os
 import secrets
 import socket
+import stat
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -372,11 +373,21 @@ _budget: Budget | None = None
 _key: str = ""
 
 
+def _read_key(descriptor: int) -> str:
+    """The key, from an unnamed pipe only. A file or named pipe has a path that the solver
+    might be able to open for itself; on macOS an unnamed pipe has no links."""
+    info = os.fstat(descriptor)
+    if not stat.S_ISFIFO(info.st_mode) or info.st_nlink:
+        raise ValueError("the API key must come from a pipe, not from a file or named pipe")
+    with os.fdopen(descriptor, "r", encoding="utf-8", closefd=descriptor > 2) as source:
+        return source.read(1000).strip()
+
+
 def configured() -> tuple[str, Budget]:
     """The key and this process's budget. Paid use needs all three settings:
 
-    HARNESS2_OPENAI_KEY_FD            a descriptor to read the API key from (0 is stdin), so
-                                      that it is in no environment, argument or file of ours
+    HARNESS2_OPENAI_KEY_FD            an unnamed pipe to read the API key from (0 is stdin),
+                                      so that it is in no environment, argument or file
     HARNESS2_OPENAI_MAX_INPUT_TOKENS  limits on the totals in the ledger (LEDGER), which
     HARNESS2_OPENAI_MAX_OUTPUT_TOKENS add up over runs until the file is deleted
     """
@@ -395,8 +406,7 @@ def configured() -> tuple[str, Budget]:
             ) from exc
         if min(limits) <= 0:
             raise ValueError("the token limits must be positive")
-        with os.fdopen(descriptor, "r", encoding="utf-8", closefd=descriptor > 2) as source:
-            key = source.read(1000).strip()
+        key = _read_key(descriptor)
         if not key:
             raise ValueError("no API key on the descriptor")
         _key, _budget = key, Budget(*limits, LEDGER)
