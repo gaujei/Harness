@@ -84,6 +84,7 @@ from .. import config
 from ..core import sandbox
 from ..core.run_outcome import _atomic_json, run_bounded
 from ..substrate.opencode import OPENCODE_SURFACE, _provider_keys, iter_event_lines
+from . import openai_relay
 from .jobbench import JobBenchAdapter, _deliverables
 
 BASE_HARNESS = Path(__file__).resolve().parents[1] / "third_party" / "jb_runner" / (
@@ -245,8 +246,17 @@ def _install_harness(harness: Path, run_dir: Path) -> None:
         shutil.copyfile(script, run_dir / "scripts" / script.name)
 
 
-def _opencode_config(run_dir: Path, model: str) -> str:
-    """``OPENCODE_CONFIG_CONTENT``: the permission block, plus the local provider if used."""
+def _relay_for(model: str) -> openai_relay.Relay | None:
+    """A relay for an openai/ model; None for a local one. Raises if paid use is not set up."""
+    provider, _, model_id = model.partition("/")
+    if provider != "openai" or not model_id:
+        return None
+    key, budget = openai_relay.configured()
+    return openai_relay.Relay(key, model_id, budget)
+
+
+def _opencode_config(run_dir: Path, model: str, relay: openai_relay.Relay | None = None) -> str:
+    """``OPENCODE_CONFIG_CONTENT``: the permission block, plus the provider if one is needed."""
     # Shell commands are allowed: harness scripts and most deliverables need them. The OS
     # sandbox around the whole solver is what confines them.
     permission = sandbox.permission_block(run_dir, shell=True)
@@ -254,6 +264,18 @@ def _opencode_config(run_dir: Path, model: str) -> str:
     provider, _, model_id = model.partition("/")
     if provider == "lmstudio" and model_id:
         value["provider"] = sandbox.provider_block(config.LOCAL_BASE_URL, [model_id])
+    elif relay is not None:
+        # Declared here because a sandboxed OpenCode cannot fetch its model catalogue.
+        value["provider"] = {
+            "openai": {
+                "npm": "@ai-sdk/openai",
+                "options": {
+                    "baseURL": f"http://127.0.0.1:{relay.port}/v1",
+                    "apiKey": relay.token,
+                },
+                "models": {model_id: {"name": model_id, "tool_call": True, "reasoning": True}},
+            }
+        }
     return json.dumps(value)
 
 
@@ -387,7 +409,8 @@ def run_rollout(
     task_folder, run_dir, base_harness = Path(task_folder), Path(run_dir), Path(base_harness)
     if not model:
         raise ValueError("model is required")
-    port = _model_port(model)
+    relay = _relay_for(model)
+    port = relay.port if relay is not None else _model_port(model)
     _require_plain_tree(task_folder)
     _require_plain_tree(base_harness)
     rubric = _rubric_mark(task_folder)
@@ -434,7 +457,7 @@ def run_rollout(
     extra_env = {k: os.environ[k] for k in _provider_keys(model) if k in os.environ}
     extra_env.update(
         {
-            "OPENCODE_CONFIG_CONTENT": _opencode_config(work, model),
+            "OPENCODE_CONFIG_CONTENT": _opencode_config(work, model, relay),
             "OPENCODE_PASSWORD": secrets.token_urlsafe(32),
             # The real home is unreadable; OpenCode's config and state live in `work`.
             "HOME": str(work / ".home"),
@@ -464,6 +487,8 @@ def run_rollout(
         readable=[] if venv is None else [venv],
     )
     try:
+        if relay is not None:
+            relay.__enter__()
         result = run_bounded(
             argv,
             cwd=work,
@@ -480,7 +505,13 @@ def run_rollout(
         try:
             sandbox.kill_leftovers(work)
         finally:
+            if relay is not None:
+                relay.__exit__(None, None, None)
             work.rename(run_dir / "work")
+    if relay is not None:
+        # The budget is the process's: these are the totals so far, not this run's alone.
+        result["api_usage"] = {**relay.budget.used(), "refused": relay.refused[:20]}
+        _atomic_json(run_dir / "result.json", result)
     if reference is not None:
         # Marks a score as obtained with more help than the official setup gives.
         result["reference_files"] = reference_names
