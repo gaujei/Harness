@@ -117,11 +117,25 @@ REFERENCE_NOTE = (
 )
 
 
-def _reference_contents(root: Path, rubric: Path) -> Iterator[tuple[str, bytes]]:
+Rubric = tuple[bytes | None, tuple[int, int] | None]
+
+
+def _rubric_mark(task_folder: Path) -> Rubric:
+    """The rubric's bytes and which file it is, taken once per run: moving it afterwards
+    does not turn it into something that may be copied."""
+    try:
+        with open(Path(task_folder).parent / "RUBRICS.json", "rb") as source:
+            info = os.fstat(source.fileno())
+            return source.read(), (info.st_dev, info.st_ino)
+    except FileNotFoundError:
+        return None, None
+
+
+def _reference_contents(root: Path, rubric: Rubric) -> Iterator[tuple[str, bytes]]:
     """(relative name, bytes) of every file under `root`, refusing anything that could stand
     for something outside it: a link of either kind, a special file, or the rubric. Each file
     is checked and read through one descriptor, so what was checked is what is returned."""
-    answers = rubric.read_bytes() if rubric.is_file() else None
+    answers, answers_file = rubric
 
     def failed(exc: OSError):
         raise exc
@@ -144,30 +158,31 @@ def _reference_contents(root: Path, rubric: Path) -> Iterator[tuple[str, bytes]]
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         raise ValueError(f"not a plain single-link file: {path}")
                     data = source.read()
-                if name.casefold() == "rubrics.json" or data == answers:
+                is_rubric = (info.st_dev, info.st_ino) == answers_file or data == answers
+                if is_rubric or name.casefold() == "rubrics.json":
                     raise ValueError(f"the rubric may not be a reference file: {path}")
                 yield path.relative_to(root).as_posix(), data
     finally:
         os.close(top)
 
 
-def reference_dir(task_folder: Path) -> Path | None:
+def reference_dir(task_folder: Path, rubric: Rubric | None = None) -> Path | None:
     """The files the dataset ships for the solver to have searched for, or None. Only this
     one directory: the task folder's other neighbours hold the rubric."""
     found = Path(task_folder).parent / "files_required_to_search"
     if not (found.exists() or found.is_symlink()):
         return None
     _require_plain_tree(found)
-    for _ in _reference_contents(found, found.parent / "RUBRICS.json"):
+    for _ in _reference_contents(found, rubric or _rubric_mark(task_folder)):
         pass
     return found
 
 
-def _copy_reference(reference: Path, target: Path) -> list[str]:
+def _copy_reference(reference: Path, target: Path, rubric: Rubric) -> list[str]:
     """Copy the reference files, checking again while reading. Returns their names."""
     target.mkdir()
     names = []
-    for name, data in _reference_contents(reference, reference.parent / "RUBRICS.json"):
+    for name, data in _reference_contents(reference, rubric):
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         (target / name).write_bytes(data)
         names.append(name)
@@ -375,7 +390,8 @@ def run_rollout(
     port = _model_port(model)
     _require_plain_tree(task_folder)
     _require_plain_tree(base_harness)
-    reference = reference_dir(task_folder)
+    rubric = _rubric_mark(task_folder)
+    reference = reference_dir(task_folder, rubric)
     # Checked here because sandbox-exec would turn a missing binary into a solver failure.
     if shutil.which(config.OPENCODE_BIN) is None:
         raise FileNotFoundError(f"opencode not found: {config.OPENCODE_BIN}")
@@ -404,7 +420,7 @@ def run_rollout(
     (work / "deliverable").mkdir()
     suffix = PROMPT_SUFFIX
     if reference is not None:
-        reference_names = _copy_reference(reference, work / "reference")
+        reference_names = _copy_reference(reference, work / "reference", rubric)
         suffix += REFERENCE_NOTE
     _install_harness(work / "harness", work)
 

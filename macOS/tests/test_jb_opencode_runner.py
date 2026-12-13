@@ -476,3 +476,39 @@ def test_refused_reference_files_do_not_read_as_no_identity(tmp_path):
     adapter = JobBenchAdapter(tmp_path / "data", runs_root=tmp_path / "runs")
     with pytest.raises((ValueError, FileNotFoundError)):
         runmark.task_inputs(adapter, "prof/task1")
+
+
+def test_a_rubric_moved_in_after_the_check_is_refused(rollout, task_folder, tmp_path, monkeypatch):
+    rubric = task_folder.parent / "RUBRICS.json"
+    rubric.write_text("secret", encoding="utf-8")
+    reference = task_folder.parent / "files_required_to_search"
+    reference.mkdir()
+    copy = runner._copy_reference
+
+    def swap_then_copy(*args):
+        rubric.rename(reference / "notes.csv")
+        rubric.write_text("something else", encoding="utf-8")
+        return copy(*args)
+
+    monkeypatch.setattr(runner, "_copy_reference", swap_then_copy)
+    with pytest.raises(ValueError, match="rubric"):
+        rollout("jb_ok")
+    assert not list((tmp_path / "run").rglob("notes.csv"))
+
+
+@pytest.mark.parametrize("name", [".DS_Store", "a.pyc", "__pycache__/data.csv"])
+def test_every_reference_file_is_part_of_the_task_identity(tmp_path, name):
+    from harness2.benchmarks.jobbench import JobBenchAdapter
+    from harness2.core import runmark
+
+    task = tmp_path / "data" / "prof" / "task1"
+    (task / "task_folder").mkdir(parents=True)
+    (task / "task_folder" / "TASK_INSTRUCTIONS.txt").write_text("Do it.", encoding="utf-8")
+    given = task / "files_required_to_search" / name
+    given.parent.mkdir(parents=True)
+    adapter = JobBenchAdapter(tmp_path / "data", runs_root=tmp_path / "runs")
+    seen = []
+    for text in ("1", "2"):
+        given.write_text(text, encoding="utf-8")
+        seen.append(runmark.task_inputs(adapter, "prof/task1"))
+    assert seen[0] != seen[1]
