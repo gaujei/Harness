@@ -266,7 +266,8 @@ def _write_visuals(destination: Path, name: Path, allowance, digest) -> None:
     note = (
         "(Added by the grading harness from the structure of the workbook beside this file; "
         "the evaluated model did not write this note. It lists charts, pictures and "
-        "conditional formats, which the cell text does not show.)\n" + found
+        "conditional formats, which the cell text does not show. It is read from the file's "
+        "structure and does not prove that they look right, or show at all, on screen.)\n" + found
     ).encode("utf-8", "replace")
     for number in range(STAGE_MAX_FILES + 1):
         extra = f".{number}" if number else ""

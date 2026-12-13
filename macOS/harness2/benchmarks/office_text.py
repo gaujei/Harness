@@ -303,6 +303,8 @@ _CHART_KINDS = {
     "lineChart", "line3DChart", "ofPieChart", "pieChart", "pie3DChart", "radarChart",
     "scatterChart", "stockChart", "surfaceChart", "surface3DChart",
 }
+_ANCHORS = {"twoCellAnchor", "oneCellAnchor", "absoluteAnchor"}
+_MAIN_TYPES = ("sheet.main+xml", "sheet.macroEnabled.main+xml")
 _CELL = re.compile(r"\$?([A-Z]{1,3})\$?([0-9]{1,7})")
 
 
@@ -394,7 +396,7 @@ def _sheet_visuals(archive: _Archive, name: str) -> tuple[list[tuple[str, str]],
 
     def text(data: str) -> None:
         nonlocal at
-        if collecting and at is not None:
+        if collecting and at is not None and data.strip():
             columns.setdefault(at[0], []).append(at[1])
             at = None  # counted once
 
@@ -407,15 +409,24 @@ def _sheet_visuals(archive: _Archive, name: str) -> tuple[list[tuple[str, str]],
 def _placed(archive: _Archive, drawing: str) -> list[tuple[str, str]]:
     """(kind, part) of the charts and pictures the drawing actually places."""
     used: list[tuple[str, str]] = []
+    anchored = 0
 
     def start(tag: str, attrs: dict) -> None:
-        if len(used) < MAX_PAGES:
+        nonlocal anchored
+        if tag in _ANCHORS:
+            anchored += 1
+        elif anchored and len(used) < MAX_PAGES:
             if tag == "chart":
                 used.append(("chart", _relation_id(attrs)))
             elif tag == "blip":
                 used.append(("picture", _relation_id(attrs, "embed")))
 
-    archive.parse(drawing, start, lambda tag: None, lambda data: None)
+    def end(tag: str) -> None:
+        nonlocal anchored
+        if tag in _ANCHORS:
+            anchored -= 1
+
+    archive.parse(drawing, start, end, lambda data: None)
     targets = _related(archive, drawing)
     return [(kind, targets[r]) for kind, r in used if r in targets]
 
@@ -476,6 +487,20 @@ def _chart(archive: _Archive, name: str) -> str:
     return line
 
 
+def _declares_workbook(archive: _Archive) -> bool:
+    """Whether the package's manifest names a workbook, without which Excel opens nothing."""
+    found = False
+
+    def start(tag: str, attrs: dict) -> None:
+        nonlocal found
+        if tag == "Override" and attrs.get("PartName") == "/xl/workbook.xml":
+            found = found or attrs.get("ContentType", "").endswith(_MAIN_TYPES)
+
+    if "[Content_Types].xml" in archive:
+        archive.parse("[Content_Types].xml", start, lambda tag: None, lambda data: None)
+    return found
+
+
 def workbook_visuals(data: bytes, shared: Allowance | None = None) -> str:
     """The charts, pictures and conditional formats of a workbook, sheet by sheet; "" when it
     has none. Raises ValueError when the file cannot be read, or `shared` runs out."""
@@ -483,6 +508,8 @@ def workbook_visuals(data: bytes, shared: Allowance | None = None) -> str:
     rules_left = MAX_VISUAL_RULES
     try:
         archive = _Archive(data, shared)
+        if not _declares_workbook(archive):
+            raise ValueError("not an Excel package")
         for attrs, sheet in _ordered_parts(archive, "xl/workbook.xml", "sheet"):
             found = _Output(MAX_VISUAL_CHARS)
             try:

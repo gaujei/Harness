@@ -265,7 +265,12 @@ C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
 BARS = '<conditionalFormatting sqref="D5:D21"><cfRule type="dataBar"/></conditionalFormatting>'
 CELLS = '<sheetData><row r="5"><c r="D5"><v>1</v></c></row>'
 CELLS += '<row r="6"><c r="D6"><v>2</v></c><c r="D7" s="1"/></row></sheetData>'
-PLACED = f'<wsDr {R}><c:chart {C} r:id="rId1"/></wsDr>'
+CHART = f'<c:chart {C} r:id="rId1"/>'
+PLACED = f"<wsDr {R}><twoCellAnchor>{CHART}</twoCellAnchor></wsDr>"
+MANIFEST = (
+    '<Types><Override PartName="/xl/workbook.xml" ContentType="application/'
+    'vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>'
+)
 SERIES = (
     "<c:ser><c:val><c:numRef><c:f>Dashboard!$D$5:$D$6</c:f></c:numRef></c:val></c:ser>"
 )
@@ -280,6 +285,7 @@ def _visual_parts(
 ) -> dict:
     reference = '<drawing r:id="rId1"/>' if placed else ""
     return {
+        "[Content_Types].xml": MANIFEST,
         "xl/workbook.xml": f"<workbook {S} {R}><sheets>"
         f'<sheet name="{sheet_name}" r:id="rId1"/></sheets></workbook>',
         "xl/_rels/workbook.xml.rels": _rel("worksheets/sheet1.xml"),
@@ -308,6 +314,7 @@ def test_workbook_visuals_names_charts_and_conditional_formats():
     [
         {"placed": False},  # the sheet does not use its drawing
         {"drawing": "<wsDr/>"},  # the drawing places nothing
+        {"drawing": f"<wsDr {R}>{CHART}</wsDr>"},  # the chart is in no anchor
         {"series": ""},  # a chart with no data
     ],
 )
@@ -320,7 +327,22 @@ def test_workbook_visuals_leaves_out_formats_on_empty_cells():
 
 
 def test_workbook_without_visuals_gives_nothing():
-    assert office_text.workbook_visuals(_xlsx()) == ""
+    assert _visuals(placed=False) == ""
+
+
+def test_workbook_visuals_ignores_blank_cells():
+    blank = '<sheetData><row r="5"><c r="D5" t="str"><v> </v></c></row></sheetData>'
+    assert _visuals(cells=blank, rules=BARS, placed=False) == ""
+
+
+@pytest.mark.parametrize("manifest", [None, "<Types/>"])
+def test_workbook_visuals_needs_an_excel_package(manifest):
+    parts = _visual_parts()
+    del parts["[Content_Types].xml"]
+    if manifest:
+        parts["[Content_Types].xml"] = manifest
+    with pytest.raises(ValueError):
+        office_text.workbook_visuals(_zip(parts))
 
 
 def test_workbook_visuals_keeps_solver_names_on_one_line_and_is_bounded(monkeypatch):

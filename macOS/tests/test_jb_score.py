@@ -489,6 +489,11 @@ def _workbook(path: Path, sheet_extra: str) -> None:
     rel = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr(
+            "[Content_Types].xml",
+            '<Types><Override PartName="/xl/workbook.xml" ContentType="application/'
+            'vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
+        )
+        archive.writestr(
             "xl/workbook.xml",
             f'<workbook {ns} {rel}><sheets><sheet name="D" r:id="rId1"/></sheets></workbook>',
         )
