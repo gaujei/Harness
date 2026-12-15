@@ -32,6 +32,7 @@ NO_STATE = "model state unavailable"
 QUEUE_FULL_TIME = "queue busy"
 STILL_OPEN = "an earlier request is still open"
 CLOSED = "queue closed"
+CALLER_GONE = "caller gone"
 
 # Returns the loaded models as `lms ps --json` lists them; raises if it cannot tell.
 Probe = Callable[[], list[dict[str, Any]]]
@@ -106,12 +107,21 @@ class LMStudioQueue:
             self._closed = True
             os.close(self._file)
 
-    def submit(self, model: str, request: Any, *, wait_seconds: float) -> Result:
+    def submit(
+        self,
+        model: str,
+        request: Any,
+        *,
+        wait_seconds: float,
+        gone: Callable[[], bool] | None = None,
+    ) -> Result:
         """Send `request` when `model` is loaded and everything loaded is idle.
 
         `wait_seconds` bounds the time spent queued; `request_seconds` bounds how
         long the caller waits for a sent request before it is recorded unknown.
         A state check may overrun `wait_seconds` by up to `probe_seconds`.
+        `gone`, when given, is asked before every send: a caller that has left
+        gets NOT_SENT instead of a request nobody is waiting for.
         """
         deadline = self._clock() + wait_seconds
         reason = QUEUE_FULL_TIME
@@ -127,6 +137,8 @@ class LMStudioQueue:
                         return Result(NOT_SENT, CLOSED)
                     if self._clock() >= deadline:
                         return Result(NOT_SENT, reason)
+                    if gone is not None and gone():
+                        return Result(NOT_SENT, CALLER_GONE)
                     if self.stuck:
                         reason = STILL_OPEN
                     else:
@@ -135,6 +147,8 @@ class LMStudioQueue:
                         if loaded is not None:
                             if self._clock() >= deadline:
                                 return Result(NOT_SENT, QUEUE_FULL_TIME)
+                            if gone is not None and gone():
+                                return Result(NOT_SENT, CALLER_GONE)
                             return self._dispatch(model, request, loaded)
                 finally:
                     self._turn.release()
