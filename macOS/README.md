@@ -4,9 +4,9 @@
 
 - 模型服務：LM Studio 的 OpenAI 相容端點（預設 `http://127.0.0.1:1234/v1`）
 - 執行器：OpenCode（`opencode run`），在 macOS 沙盒（`sandbox-exec`）內執行，寫入範圍限制在工作目錄
-- 可執行的範圍：內建的 `demo` 任務（帳本加總），支援完整的 `run → judge → report` 流程
+- 可執行的範圍：內建的 `demo` 任務（帳本加總）與 JobBench（`jb`），都走 `run → judge → report` 流程
 
-上游的 `jb`、`wb`、`lab` 基準需要上游的 `dataset/` 目錄，本 repo 沒有附，macOS 不執行，見下方「已知限制」。
+`jb` 需要另外準備資料集與官方評審程式（本 repo 不附，見下方 JobBench 說明），真實執行要加 `--allow-real-run`。`wb`、`lab` 在 macOS 不執行，見「已知限制」。
 
 ## 需求
 
@@ -148,7 +148,9 @@ dependencies/jb-solver-venv/bin/python -m pip install openpyxl python-docx pytho
 
 ## 已知限制
 
-- **上游專用的基準**：`jb`、`wb`、`lab` 需要上游的 `dataset/` 目錄。這些模組仍可匯入，但不會執行。
+- **上游專用的基準**：`wb`、`lab` 需要上游的 `dataset/` 目錄。這些模組仍可匯入，但不會執行。
+- **`setup jb`、`check --bench jb`** 沒有移植；`jb` 的資料集與評審環境要自己準備。
+- **跨機接頭（`harness2/mesh/`）** 是草稿，沒有任何 `harness2` 指令使用它，也沒有對真實後端驗收。
 - **`switch`、`unload`** 依賴 `~/.local/bin/llm`，這個檔案不在本 repo 內。`status` 的模型列表直接向 LM Studio 查詢，不依賴它。
 - **沙盒只支援 macOS**：`sandbox-exec` 在其他系統不存在，proposer 會拒絕執行。
 - **Windows** 目錄 `git/win` 有自己的移植，本 README 只描述 macOS 版。
@@ -162,7 +164,9 @@ git/macOS/
 │   ├── core/           # 核心：proposer、sandbox、schedule、selection、recursion、judge、report
 │   ├── platform/       # 平台相關：環境檢查、LM Studio 端點、model_manager
 │   ├── substrate/      # 執行器介面（OpenCode）
-│   ├── benchmarks/     # 上游基準的 adapter（jb、lab、wb 為上游專用）
+│   ├── benchmarks/     # 基準的 adapter（jb 可用；lab、wb 為上游專用）
+│   ├── mesh/           # 跨機接頭草稿（排隊、回覆終態、取消紀錄）
+│   ├── third_party/    # 第三方檔案（jb_runner，附授權與出處）
 │   ├── demo.py         # 本機帳本 demo 的 adapter 與腳本化 proposer
 │   └── config.py       # 環境變數與路徑
 ├── scripts/
@@ -170,7 +174,8 @@ git/macOS/
 ├── tests/              # pytest 測試
 ├── docs/
 │   ├── 開發計畫書.md   # 移植計畫與任務紀錄
-│   └── 接手計畫.md     # 接手指引
+│   ├── 接手計畫.md     # 接手指引
+│   └── 跨機接頭-*.md   # 跨機接頭的草稿與說明
 ├── pyproject.toml
 └── README.md
 ```
