@@ -81,7 +81,10 @@ def raw(path, data: bytes, read=True):
     c = socket.socket(socket.AF_UNIX)
     c.settimeout(5)
     c.connect(str(path))
-    c.sendall(data)
+    try:
+        c.sendall(data)
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # a daemon that refuses at once may close before we finish sending
     out = b""
     if read:
         while not out.endswith(b"\n"):

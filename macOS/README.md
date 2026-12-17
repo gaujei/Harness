@@ -135,6 +135,14 @@ dependencies/jb-solver-venv/bin/python -m pip install openpyxl python-docx pytho
 
 ## 測試
 
+**注意：** solver 沙箱測試要求直譯器不在家目錄內。虛擬環境放在家目錄下時，直接用 `.venv/bin/pytest` 會有約 44 個沙箱相關測試失敗（不是程式錯誤）。改用系統 Python 載入虛擬環境的套件：
+
+```bash
+PYTHONPATH="$PWD/.venv/lib/python3.13/site-packages" python3.13 -m pytest -q
+```
+
+2026-12-17 實測：813 通過、1 個依預設不跑。以下為一般用法：
+
 ```bash
 .venv/bin/pytest -q                 # 預設不跑 live 測試
 .venv/bin/pytest -q -m live         # 需要 LM Studio 在運作；沒有時會顯示 skipped
