@@ -272,6 +272,14 @@ def _run_stage(
     )
 
 
+def _harness_dir(work_dir: Path, label: str) -> Path:
+    """Return the contained harness directory for an internal rollout label."""
+    if label in {"", ".", ".."} or "\x00" in label:
+        raise ValueError(f"invalid harness label: {label!r}")
+    safe_label = label.replace("/", "__").replace("\\", "__").replace(":", "__")
+    return work_dir / "harnesses" / safe_label
+
+
 def _record_sessions(ledger: Ledger, stages: Sequence[Stage]) -> None:
     """Record stages in stable order after their concurrent phase finishes."""
     for stage in stages:
@@ -290,11 +298,10 @@ def _roll(
     record: bool = True,
 ) -> RunView:
     """Materialise a harness and roll it once. A dead rollout is recorded, never raised."""
+    harness_dir = _harness_dir(work_dir, label)
     hdir = None
     if tree is not None:
-        hdir = harness_tree.write_tree(
-            adapter.substrate.surface(), tree, work_dir / "harnesses" / label
-        )
+        hdir = harness_tree.write_tree(adapter.substrate.surface(), tree, harness_dir)
     run_id = run_id_of(label)
     try:
         rd = adapter.execute(task_id, hdir, run_id)
@@ -423,7 +430,7 @@ def run_parallel(
     )
 
     pool_ev = [
-        (stage.label, work_dir / "harnesses" / stage.label, result.rollouts.get(stage.label))
+        (stage.label, _harness_dir(work_dir, stage.label), result.rollouts.get(stage.label))
         for stage in stages
     ]
     agg_specs = [f"agg{i}" for i in range(1, k + 1)]
@@ -499,7 +506,7 @@ def run_sequential(
     for t in range(1, k + 1):
         current_label = f"c{t - 1}" if t > 1 else "base"
         current_dir = harness_tree.write_tree(
-            surface, current_harness, work_dir / "harnesses" / current_label
+            surface, current_harness, _harness_dir(work_dir, current_label)
         )
         specs = [(f"inv{t}", "INV"), (f"dom{t}", "DOM")]
         with ThreadPoolExecutor(max_workers=min(2, propose_workers)) as pool_x:
@@ -549,7 +556,7 @@ def run_sequential(
         )
 
         round_pool = list(history) + [
-            (stage.label, work_dir / "harnesses" / stage.label, result.rollouts.get(stage.label))
+            (stage.label, _harness_dir(work_dir, stage.label), result.rollouts.get(stage.label))
             for stage in stages
         ]
         ck = f"c{t}"
@@ -579,7 +586,7 @@ def run_sequential(
         result.trees[ck] = comp.tree
         result.rollouts[ck] = _roll(adapter, ledger, task_id, ck, comp.tree, run_id_of, work_dir)
 
-        history = round_pool + [(ck, work_dir / "harnesses" / ck, result.rollouts[ck])]
+        history = round_pool + [(ck, _harness_dir(work_dir, ck), result.rollouts[ck])]
         current_harness = comp.tree
 
     result.finals = [f"c{index}" for index in range(1, k + 1)]

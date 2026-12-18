@@ -120,3 +120,43 @@ def test_accept_rejects_grader_verdict_in_tree(demo_adapter):
     new["systemprompt.md"] = '{"pass_rate": 1.0}'
     _kept, err = _accept_tree(OPENCODE_SURFACE, demo_adapter, new, base, "inv1")
     assert "grader-verdict marker" in err
+
+
+# Harness directory containment (ported from the Windows port's D-8 fix): a label such as
+# "../x" must not place files outside work_dir/harnesses/.
+def test_harness_dir_rejects_bad_labels(tmp_path):
+    for label in ("", ".", "..", "bad\x00label"):
+        with pytest.raises(ValueError, match="label"):
+            recursion._harness_dir(tmp_path, label)
+
+
+def test_harness_dir_plain_label_unchanged(tmp_path):
+    for label in ("base", "c1", "inv1"):
+        assert recursion._harness_dir(tmp_path, label) == tmp_path / "harnesses" / label
+
+
+def test_harness_dir_absolute_labels_stay_inside(tmp_path):
+    root = (tmp_path / "harnesses").resolve()
+    for label in ("/abs/x", "../x", "a/../../x", r"C:\abs\x", "C:x"):
+        assert recursion._harness_dir(tmp_path, label).resolve().is_relative_to(root)
+
+
+def test_roll_label_cannot_escape_workdir(tmp_path, demo_adapter):
+    work = tmp_path / "work"
+    ledger = Ledger(mode="agg", task_id="t1", k=1)
+    tree = _base_tree(demo_adapter)
+    task_id = demo_adapter.task_ids()[0] if hasattr(demo_adapter, "task_ids") else "t1"
+    recursion._roll(demo_adapter, ledger, task_id, "../x", tree, lambda label: "run-x", work)
+    outside = [
+        p
+        for p in work.rglob("*")
+        if p.is_file() and "harnesses" not in p.relative_to(work).parts
+    ]
+    assert outside == []
+    assert not (tmp_path / "work" / "x").exists()
+
+
+def test_roll_rejects_bad_label_without_tree(tmp_path, demo_adapter):
+    ledger = Ledger(mode="agg", task_id="t1", k=1)
+    with pytest.raises(ValueError, match="label"):
+        recursion._roll(demo_adapter, ledger, "t1", "..", None, lambda label: "r", tmp_path / "work")
