@@ -39,7 +39,7 @@ from .tree import SurfaceSpec
 
 
 def slug(task_id: str) -> str:
-    return task_id.replace("/", "__")
+    return task_id.replace("/", "__").replace("\\", "__")
 
 
 def has_experience(experience: dict | None) -> bool:
@@ -73,6 +73,10 @@ class Library:
         return self.dir / "INDEX.md"
 
     def entry_dir(self, task_id: str) -> Path:
+        harnesses = (self.dir / "harnesses").resolve()
+        entry = (harnesses / slug(task_id)).resolve()
+        if entry == harnesses or not entry.is_relative_to(harnesses):
+            raise ValueError(f"task_id escapes harnesses/: {task_id!r}")
         return self.dir / "harnesses" / slug(task_id)
 
     def exists(self) -> bool:

@@ -122,3 +122,37 @@ def test_grader_verdict_in_why_is_refused(tmp_path):
     with pytest.raises(ValueError, match="grader-verdict marker"):
         lib.add("t1", HARNESS, why='{"pass_rate": 1.0}', experience=EXPERIENCE)
     assert lib.entries() == []
+
+
+# Entry-directory containment (ported from the Windows port's D-5 fix): a task id must never
+# name a directory outside <domain>/harnesses/, and `forget` must never delete outside it.
+def test_slug_replaces_backslash():
+    assert slug(r"a\b") == "a__b"
+
+
+def test_entry_dir_rejects_escapes(tmp_path):
+    lib = _lib(tmp_path)
+    harnesses = lib.dir / "harnesses"
+    harnesses.mkdir(parents=True)
+    parent_file = lib.dir / "parent-marker.txt"
+    parent_file.write_text("keep", encoding="utf-8")
+
+    for task_id in ("", ".", ".."):
+        with pytest.raises(ValueError, match="task_id"):
+            lib.entry_dir(task_id)
+
+    with pytest.raises(ValueError, match="task_id"):
+        lib.forget([".."])
+    assert harnesses.is_dir()
+    assert parent_file.is_file()
+
+
+def test_entry_dir_separators_stay_inside(tmp_path):
+    lib = _lib(tmp_path)
+    harnesses = (lib.dir / "harnesses").resolve()
+    for task_id in ("../evil", "..\\evil", "a/../../evil"):
+        assert lib.entry_dir(task_id).resolve().is_relative_to(harnesses)
+
+    lib.add("../evil", HARNESS, experience=EXPERIENCE)
+    assert lib.entries() == ["..__evil"]
+    assert not (lib.dir / "evil").exists()
