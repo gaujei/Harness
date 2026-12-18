@@ -1,0 +1,384 @@
+# Copyright 2026 Harness² macOS Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""One metrics file per finished sweep, in the format of the mesh "metrics and comparison" draft.
+
+The file is `harness2.<run_id>.metrics.json`: read-only data for a viewer, never an instruction.
+It holds aggregates over the sweep's tasks (one data point per metric); per-task values, task
+content, trajectories, paths and error text are never written. Values are integers; a value
+that was not measured is left out, never written as 0.
+
+Nothing here runs a sweep, starts a service or deletes anything. The writer refuses an existing
+file (files are only added) and a directory inside a git checkout.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+
+from . import report as report_core
+from .judge import Scored
+
+SCHEMA_VERSION = "1"
+MODULE_ID = "harness2"
+MAX_BYTES = 1 << 20
+MAX_METRICS = 32
+MAX_KEYS = 64
+MAX_TEXT = 64  # code points, for parameter_set / conditions values
+MAX_SUMMARY = 120
+_RUN_ID = re.compile(r"^[a-z0-9_-]{1,64}$")
+_NAME = re.compile(r"^[a-z0-9_]{1,64}$")
+_DIRECTIONS = ("higher_better", "lower_better", "none")
+_SOURCES = ("detected", "probe", "derived", "manual")
+
+METHOD_JUDGE = "h2.judge.v1"
+METHOD_LEDGER = "h2.ledger.v1"
+METHOD_SCHEDULE = "h2.schedule.v1"
+RATE_SCALE = 1_000_000
+
+
+def task_set_fp(task_ids: Sequence[str]) -> str:
+    """Identity of a task set: the sorted task ids hashed, so no id text is stored."""
+    joined = "\n".join(sorted(set(task_ids)))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:32]
+
+
+def _text(value: object, field: str) -> str:
+    s = str(value)
+    if len(s) > MAX_TEXT:
+        s = s[:MAX_TEXT]
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        raise ValueError(f"{field}: control character in value")
+    return s
+
+
+def _platform() -> str:
+    return "Windows" if sys.platform.startswith("win") else "macOS"
+
+
+def _metric(
+    name: str,
+    unit: str,
+    direction: str,
+    value: int,
+    *,
+    now: int,
+    sample_size: int,
+    method_id: str,
+    source: str = "detected",
+    scale: int = 1,
+) -> dict:
+    return {
+        "name": name,
+        "unit": unit,
+        "direction": direction,
+        "scale": scale,
+        "source": source,
+        "method_id": method_id,
+        "sample_size": int(sample_size),
+        "downsampled": "no",
+        "points": [{"t": now, "step": 1, "value": int(value)}],
+    }
+
+
+def _wall_ms(sweep: Mapping | None) -> int | None:
+    try:
+        start = datetime.fromisoformat(str((sweep or {})["started_at"]))
+        end = datetime.fromisoformat(str((sweep or {})["finished_at"]))
+    except (KeyError, ValueError):
+        return None
+    ms = int((end - start).total_seconds() * 1000)
+    return ms if ms >= 0 else None
+
+
+def build(
+    *,
+    run_id: str,
+    module_version: str,
+    rows: Sequence[Scored],
+    k: int,
+    mode: str,
+    benchmark: str,
+    sweep: Mapping | None = None,
+    ledgers: Sequence[Mapping] = (),
+    fell_back: int | None = None,
+    models: Mapping[str, str] | None = None,
+    seed: int | None = None,
+    pool_policy: str | None = None,
+    base_harness_fp: str | None = None,
+    baseline_run_id: str | None = None,
+    status: str = "done",
+    summary: str = "",
+    now: int | None = None,
+    platform: str | None = None,
+) -> dict:
+    """The metrics document for one sweep. Aggregates only; unmeasured values are omitted."""
+    if not _RUN_ID.match(run_id):
+        raise ValueError(f"run_id must be lowercase letters, digits, _ or -: {run_id!r}")
+    if status not in ("running", "done", "aborted"):
+        raise ValueError(f"unknown status: {status!r}")
+    if any(r.k != k for r in rows):
+        raise ValueError("rows of different k cannot share one metrics file")
+    now = int(time.time()) if now is None else int(now)
+
+    graded = [r for r in rows if r.graded]
+    metrics: list[dict] = []
+
+    if graded:
+        num = sum(int(r.n_passed) for r in graded)
+        den = sum(int(r.n_criteria) for r in graded)
+        n = len(graded)
+        metrics.append(
+            _metric("pass_num", "count", "higher_better", num, now=now, sample_size=n, method_id=METHOD_JUDGE)
+        )
+        metrics.append(
+            _metric("pass_den", "count", "none", den, now=now, sample_size=n, method_id=METHOD_JUDGE)
+        )
+        if den > 0:
+            metrics.append(
+                _metric(
+                    "pass_rate",
+                    "ratio",
+                    "higher_better",
+                    num * RATE_SCALE // den,
+                    now=now,
+                    sample_size=n,
+                    method_id=METHOD_JUDGE,
+                    source="derived",
+                    scale=RATE_SCALE,
+                )
+            )
+        metrics.append(
+            _metric(
+                "all_pass_tasks",
+                "count",
+                "higher_better",
+                sum(1 for r in graded if r.all_pass),
+                now=now,
+                sample_size=n,
+                method_id=METHOD_JUDGE,
+            )
+        )
+        for name, kind in (("chose_final", "final"), ("chose_candidate", "candidate")):
+            metrics.append(
+                _metric(
+                    name,
+                    "count",
+                    "none",
+                    sum(1 for r in graded if report_core._kind(r) == kind),
+                    now=now,
+                    sample_size=n,
+                    method_id=METHOD_SCHEDULE,
+                )
+            )
+        metrics.append(
+            _metric(
+                "kept_base",
+                "count",
+                "none",
+                sum(1 for r in graded if r.chosen_is_base),
+                now=now,
+                sample_size=n,
+                method_id=METHOD_SCHEDULE,
+            )
+        )
+
+    if ledgers:
+        m = len(ledgers)
+        metrics.append(
+            _metric(
+                "cost_usd_micro",
+                "usd_micro",
+                "lower_better",
+                sum(round(float(g.get("usd") or 0.0) * 1_000_000) for g in ledgers),
+                now=now,
+                sample_size=m,
+                method_id=METHOD_LEDGER,
+            )
+        )
+        metrics.append(
+            _metric(
+                "rollouts_r",
+                "count",
+                "none",
+                sum(int(g.get("R") or 0) for g in ledgers),
+                now=now,
+                sample_size=m,
+                method_id=METHOD_LEDGER,
+            )
+        )
+        metrics.append(
+            _metric(
+                "sessions_p",
+                "count",
+                "none",
+                sum(int(g.get("P") or 0) for g in ledgers),
+                now=now,
+                sample_size=m,
+                method_id=METHOD_LEDGER,
+            )
+        )
+
+    if fell_back is not None:
+        metrics.append(
+            _metric(
+                "fell_back",
+                "count",
+                "lower_better",
+                int(fell_back),
+                now=now,
+                sample_size=len(graded) or len(rows),
+                method_id=METHOD_SCHEDULE,
+            )
+        )
+
+    wall = _wall_ms(sweep)
+    if wall is not None:
+        metrics.append(
+            _metric(
+                "wall_ms",
+                "ms",
+                "lower_better",
+                wall,
+                now=now,
+                sample_size=1,
+                method_id=METHOD_SCHEDULE,
+                source="derived",
+            )
+        )
+
+    domains = sorted({str(d) for d in (sweep or {}).get("domain_order") or []})
+    conditions: dict = {
+        "domain": _text(domains[0] if len(domains) == 1 else "multi", "domain"),
+        "platform": _text(platform or _platform(), "platform"),
+        "benchmark": _text(benchmark, "benchmark"),
+        "k": int(k),
+        "task_set_fp": task_set_fp([r.task_id for r in rows]),
+    }
+    for role in ("proposer", "selector", "judge"):
+        conditions[f"{role}_model"] = _text((models or {}).get(role) or "unknown", f"{role}_model")
+
+    parameter_set: dict = {"mode": _text(mode, "mode"), "code_version": _text(module_version, "code_version")}
+    if seed is not None:
+        parameter_set["seed"] = int(seed)
+    if pool_policy:
+        parameter_set["pool_policy"] = _text(pool_policy, "pool_policy")
+    if base_harness_fp:
+        parameter_set["base_harness_fp"] = _text(base_harness_fp, "base_harness_fp")
+
+    doc: dict = {
+        "schema_version": SCHEMA_VERSION,
+        "module_id": MODULE_ID,
+        "run_id": run_id,
+        "module_version": _text(module_version, "module_version"),
+        "created_at": now,
+        "updated_at": now,
+        "status": status,
+        "summary": (summary or f"{benchmark} sweep, k={k}, mode={mode}")[:MAX_SUMMARY],
+        "parameter_set": parameter_set,
+        "conditions": conditions,
+        "metrics": metrics,
+    }
+    if baseline_run_id:
+        doc["baseline_run_id"] = baseline_run_id
+    validate(doc)
+    return doc
+
+
+def _walk(value: object, where: str) -> None:
+    if isinstance(value, float):
+        raise ValueError(f"{where}: floating point is not allowed")
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            _walk(item, f"{where}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _walk(item, f"{where}[{index}]")
+    elif isinstance(value, str) and any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError(f"{where}: control character in string")
+
+
+def validate(doc: Mapping) -> None:
+    """Refuse a document that would break the strict format. Raises ValueError."""
+    _walk(doc, "doc")
+    if doc.get("schema_version") != SCHEMA_VERSION or doc.get("module_id") != MODULE_ID:
+        raise ValueError("wrong schema_version or module_id")
+    if not _RUN_ID.match(str(doc.get("run_id", ""))):
+        raise ValueError("bad run_id")
+    for section in ("parameter_set", "conditions"):
+        body = doc.get(section) or {}
+        if len(body) > MAX_KEYS:
+            raise ValueError(f"{section}: more than {MAX_KEYS} keys")
+        for key, value in body.items():
+            if not isinstance(value, (bool, int, str)):
+                raise ValueError(f"{section}.{key}: only bool, int and str values are allowed")
+            if isinstance(value, str) and len(value) > MAX_TEXT:
+                raise ValueError(f"{section}.{key}: longer than {MAX_TEXT} characters")
+    if len(str(doc.get("summary", ""))) > MAX_SUMMARY:
+        raise ValueError("summary is too long")
+    metrics = doc.get("metrics") or []
+    if len(metrics) > MAX_METRICS:
+        raise ValueError(f"more than {MAX_METRICS} metrics")
+    names: set[str] = set()
+    for metric in metrics:
+        name = str(metric.get("name", ""))
+        if not _NAME.match(name) or name in names:
+            raise ValueError(f"bad or duplicate metric name: {name!r}")
+        names.add(name)
+        if metric.get("direction") not in _DIRECTIONS or metric.get("source") not in _SOURCES:
+            raise ValueError(f"{name}: bad direction or source")
+        if not isinstance(metric.get("scale"), int) or not 1 <= metric["scale"] <= 10**9:
+            raise ValueError(f"{name}: scale must be an integer from 1 to 1e9")
+        if not isinstance(metric.get("sample_size"), int) or metric["sample_size"] < 0:
+            raise ValueError(f"{name}: sample_size must be an integer >= 0")
+        for point in metric.get("points") or []:
+            if not all(isinstance(point.get(f), int) for f in ("t", "step", "value")):
+                raise ValueError(f"{name}: points need integer t, step and value")
+
+
+def _inside_git_checkout(path: Path) -> bool:
+    return any((p / ".git").exists() for p in (path, *path.parents))
+
+
+def write(out_dir: Path | str, doc: Mapping) -> Path:
+    """Write `harness2.<run_id>.metrics.json` atomically; never overwrite, never inside git."""
+    validate(doc)
+    directory = Path(out_dir).expanduser().resolve()
+    if _inside_git_checkout(directory):
+        raise ValueError("metrics files must not be written inside a git checkout")
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{MODULE_ID}.{doc['run_id']}.metrics.json"
+    text = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        raise ValueError("metrics file would exceed 1 MiB")
+    tmp = directory / f".{target.name}.{os.getpid()}.tmp"
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        # A hard link fails when the target exists, so an existing file is never replaced.
+        os.link(tmp, target)
+    except FileExistsError:
+        raise FileExistsError(
+            f"metrics file already exists (files are only added): {target.name}"
+        ) from None
+    finally:
+        tmp.unlink(missing_ok=True)
+    return target
