@@ -16,6 +16,8 @@
 
 import json
 
+import pytest
+
 from harness2.core import runmark
 
 
@@ -107,3 +109,15 @@ def test_extra_fields_are_recorded(tmp_path):
     where = tmp_path / "run"
     runmark.mark_complete(where, run_id="r1", extra={"usd": 0.25})
     assert runmark.read_mark(where)["usd"] == 0.25
+
+
+# Ported from the Windows port's D-3 fix: a marker that is valid JSON but not an object
+# (a list, string or number) means "not complete"; it must not raise.
+@pytest.mark.parametrize("content", ["[1]", '"x"', "123", "[]", "null"])
+def test_non_object_marker_is_not_complete(tmp_path, content):
+    where = tmp_path / "run"
+    where.mkdir()
+    (where / runmark.MARK).write_text(content, encoding="utf-8")
+    assert runmark.read_mark(where) is None
+    assert runmark.is_complete(where) is False
+    assert isinstance(runmark.why_not(where), str)
