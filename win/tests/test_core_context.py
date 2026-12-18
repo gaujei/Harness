@@ -130,6 +130,122 @@ def test_build_normal_dest_unchanged(tmp_path, make_bench_spec):
     assert not (dest / "stale.txt").exists()
 
 
+def test_build_rejects_dotdot_tail_dest(tmp_path, make_bench_spec, monkeypatch):
+    # The destination resolves to tmp_path/w2, which is outside the cwd, so only the ".." check catches it.
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    work = tmp_path / "w"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    w2 = tmp_path / "w2"
+    sub = w2 / "sub"
+    sub.mkdir(parents=True)
+    keep = _write(w2 / "keep.txt", "keep")
+
+    for dest in (str(sub / ".."), str(tmp_path / "w2" / ".." / "w2" / "sub" / "..")):
+        with pytest.raises(ValueError, match="unsafe context destination"):
+            build(dest, adapter, "t1")
+
+    assert keep.exists()
+    assert sub.exists()
+
+
+def test_build_keeps_inner_dotdot_dest(tmp_path, make_bench_spec, monkeypatch):
+    # Control: ".." in the middle of a path is an ordinary path and still builds.
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    work = tmp_path / "w"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    (tmp_path / "w2" / "sub").mkdir(parents=True)
+    dest = tmp_path / "w2" / "sub" / ".." / "out"
+
+    build(dest, adapter, "t1")
+
+    assert (tmp_path / "w2" / "out" / "task.md").exists()
+
+
+def test_build_rejects_cwd_and_ancestor_dest(tmp_path, make_bench_spec, monkeypatch):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    work = tmp_path / "w"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    keep = _write(work / "keep.txt", "keep")
+
+    for dest in (work, tmp_path):
+        with pytest.raises(ValueError, match="unsafe context destination"):
+            build(dest, adapter, "t1")
+
+    assert keep.exists()
+
+
+def test_build_allows_cwd_child_and_sibling(tmp_path, make_bench_spec, monkeypatch):
+    # Control: a child of the cwd and a sibling of it are not the cwd or its ancestors.
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    work = tmp_path / "w"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    build(work / "child", adapter, "t1")
+    build(tmp_path / "sibling", adapter, "t1")
+
+    assert (work / "child" / "task.md").exists()
+    assert (tmp_path / "sibling" / "task.md").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="case-insensitive comparison is a Windows/NTFS check here")
+def test_build_rejects_case_variant_cwd_dest(tmp_path, make_bench_spec, monkeypatch):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    work = tmp_path / "CaseDir"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    keep = _write(work / "keep.txt", "keep")
+    variant = Path(str(work).swapcase())
+    assert variant.exists()
+
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        build(variant, adapter, "t1")
+
+    assert keep.exists()
+
+
+def test_build_rejects_when_cwd_is_gone(tmp_path, make_bench_spec, monkeypatch):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    keep = _write(tmp_path / "keep.txt", "keep")
+
+    def gone(cls):
+        raise FileNotFoundError("current working directory was deleted")
+
+    monkeypatch.setattr(Path, "cwd", classmethod(gone))
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        build(tmp_path / "dest", adapter, "t1")
+
+    assert keep.exists()
+    assert not (tmp_path / "dest").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions require Windows")
+def test_build_rejects_junction_ancestor_dest(tmp_path, make_bench_spec, monkeypatch):
+    adapter = FakeAdapter(make_bench_spec(), tmp_path / "fake")
+    work = tmp_path / "w"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    target = tmp_path / "target"
+    target.mkdir()
+    keep = _write(target / "keep.txt", "keep")
+    junction = tmp_path / "jct"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(target)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"cannot create junction: {result.stderr or result.stdout}")
+
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        build(junction / "sub", adapter, "t1")
+
+    assert keep.exists()
+
+
 # ---------------------------------------------------------------------------------------
 # 4-1  assert_no_leak_paths
 # ---------------------------------------------------------------------------------------

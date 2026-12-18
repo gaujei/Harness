@@ -38,6 +38,28 @@ from . import tree as harness_tree
 from .spec import BenchmarkAdapter, RunView
 
 
+def _is_reparse_point(path: Path) -> bool:
+    """Whether a path itself is a junction or symlink (Windows only; False elsewhere)."""
+    if os.name != "nt":
+        return False
+    try:
+        return bool(os.lstat(path).st_file_attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    except OSError:
+        return False
+
+
+def _same_directory(a: Path, b: Path) -> bool:
+    """Whether two paths are the same directory on disk, whatever their spelling.
+
+    Paths can name the same directory in ways a string comparison misses (a subst or mapped
+    drive alias, a hard-linked path); the file identity settles it.
+    """
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _check_dest(dest: Path | str) -> Path:
     """Refuse destinations whose cleanup could escape the intended tree."""
     raw = str(dest)
@@ -45,20 +67,33 @@ def _check_dest(dest: Path | str) -> Path:
         raise ValueError(f"unsafe context destination: {dest!r}")
 
     path = Path(dest)
+    # A destination ending in ".." would clean up the parent directory.
+    if path.name == "..":
+        raise ValueError(f"unsafe context destination: {dest!r}")
     if path.is_symlink():
         raise ValueError(f"unsafe context destination: {dest!r}")
 
+    # Cleanup runs on the path as written, so a junction in any ancestor counts, not only the
+    # last component: check every existing level from the destination up to the drive root.
     if os.name == "nt":
-        try:
-            attributes = os.lstat(path).st_file_attributes
-        except OSError:
-            attributes = 0
-        if attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT (junction or symlink)
-            raise ValueError(f"unsafe context destination: {dest!r}")
+        absolute = Path(os.path.abspath(path))
+        for level in (absolute, *absolute.parents):
+            if _is_reparse_point(level):
+                raise ValueError(f"unsafe context destination: {dest!r}")
 
     resolved = path.resolve()
     if resolved == Path(resolved.anchor):
         raise ValueError(f"unsafe context destination: {dest!r}")
+
+    # The working directory and its ancestors hold the project the process runs in. Without a
+    # working directory there is nothing to compare with, so refuse rather than guess.
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        raise ValueError(f"unsafe context destination (no working directory): {dest!r}")
+    for held in (cwd, *cwd.parents):
+        if resolved == held or _same_directory(resolved, held):
+            raise ValueError(f"unsafe context destination: {dest!r}")
     return path
 
 
