@@ -45,8 +45,11 @@ MAX_METRICS = 32
 MAX_KEYS = 64
 MAX_TEXT = 64  # code points, for parameter_set / conditions values
 MAX_SUMMARY = 120
-_RUN_ID = re.compile(r"^[a-z0-9_-]{1,64}$")
-_NAME = re.compile(r"^[a-z0-9_]{1,64}$")
+_RUN_ID = re.compile(r"[a-z0-9_-]{1,64}")
+_NAME = re.compile(r"[a-z0-9_]{1,64}")
+_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+@/-]*")
+MAX_POINTS = 2000
+MAX_INT = 2**53
 _DIRECTIONS = ("higher_better", "lower_better", "none")
 _SOURCES = ("detected", "probe", "derived", "manual")
 
@@ -63,12 +66,26 @@ def task_set_fp(task_ids: Sequence[str]) -> str:
 
 
 def _text(value: object, field: str) -> str:
+    """An identifier-like value: refused, never cut, when it does not fit the format."""
     s = str(value)
     if len(s) > MAX_TEXT:
-        s = s[:MAX_TEXT]
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
-        raise ValueError(f"{field}: control character in value")
+        raise ValueError(f"{field}: longer than {MAX_TEXT} characters")
+    if not _IDENT.fullmatch(s) or ".." in s:
+        raise ValueError(f"{field}: only letters, digits and . _ : + @ / - are allowed")
     return s
+
+
+def _domain(domains: Sequence[str]) -> str:
+    """One label for the sweep's domains: the name, `multi`, or `unknown`; never free text."""
+    names = sorted({str(d) for d in domains})
+    if not names:
+        return "unknown"
+    if len(names) > 1:
+        return "multi"
+    label = re.sub(r"[^A-Za-z0-9._:+@-]+", "_", names[0]).strip("_")
+    if not label or len(label) > MAX_TEXT:
+        return "d-" + hashlib.sha256(names[0].encode("utf-8")).hexdigest()[:16]
+    return label
 
 
 def _platform() -> str:
@@ -119,6 +136,7 @@ def build(
     mode: str,
     benchmark: str,
     sweep: Mapping | None = None,
+    domains: Sequence[str] = (),
     ledgers: Sequence[Mapping] = (),
     fell_back: int | None = None,
     models: Mapping[str, str] | None = None,
@@ -132,21 +150,26 @@ def build(
     platform: str | None = None,
 ) -> dict:
     """The metrics document for one sweep. Aggregates only; unmeasured values are omitted."""
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run_id must be lowercase letters, digits, _ or -: {run_id!r}")
     if status not in ("running", "done", "aborted"):
         raise ValueError(f"unknown status: {status!r}")
     if any(r.k != k for r in rows):
         raise ValueError("rows of different k cannot share one metrics file")
+    if any(r.mode != mode for r in rows):
+        raise ValueError("one metrics file holds one mode; write a file per mode")
+    if baseline_run_id is not None and not _RUN_ID.fullmatch(baseline_run_id):
+        raise ValueError("baseline_run_id must look like a run_id")
     now = int(time.time()) if now is None else int(now)
 
     graded = [r for r in rows if r.graded]
     metrics: list[dict] = []
+    n_tasks = len({r.task_id for r in graded})
 
     if graded:
         num = sum(int(r.n_passed) for r in graded)
         den = sum(int(r.n_criteria) for r in graded)
-        n = len(graded)
+        n = n_tasks
         metrics.append(
             _metric("pass_num", "count", "higher_better", num, now=now, sample_size=n, method_id=METHOD_JUDGE)
         )
@@ -203,13 +226,17 @@ def build(
         )
 
     if ledgers:
-        m = len(ledgers)
+        m = len({str(g.get("task_id", i)) for i, g in enumerate(ledgers)})
         metrics.append(
             _metric(
                 "cost_usd_micro",
                 "usd_micro",
                 "lower_better",
-                sum(round(float(g.get("usd") or 0.0) * 1_000_000) for g in ledgers),
+                # What the ledger records, plus the selector's spend, which it records outside.
+                sum(
+                    round((float(g.get("usd") or 0.0) + float(g.get("selection_usd") or 0.0)) * 1_000_000)
+                    for g in ledgers
+                ),
                 now=now,
                 sample_size=m,
                 method_id=METHOD_LEDGER,
@@ -246,7 +273,7 @@ def build(
                 "lower_better",
                 int(fell_back),
                 now=now,
-                sample_size=len(graded) or len(rows),
+                sample_size=len({r.task_id for r in rows}),
                 method_id=METHOD_SCHEDULE,
             )
         )
@@ -266,9 +293,8 @@ def build(
             )
         )
 
-    domains = sorted({str(d) for d in (sweep or {}).get("domain_order") or []})
     conditions: dict = {
-        "domain": _text(domains[0] if len(domains) == 1 else "multi", "domain"),
+        "domain": _domain(domains),
         "platform": _text(platform or _platform(), "platform"),
         "benchmark": _text(benchmark, "benchmark"),
         "k": int(k),
@@ -313,8 +339,17 @@ def _walk(value: object, where: str) -> None:
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             _walk(item, f"{where}[{index}]")
-    elif isinstance(value, str) and any(ord(c) < 32 or ord(c) == 127 for c in value):
-        raise ValueError(f"{where}: control character in string")
+    elif isinstance(value, str):
+        if any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError(f"{where}: control character in string")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError(f"{where}: string is not valid UTF-8 text") from None
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def validate(doc: Mapping) -> None:
@@ -322,15 +357,26 @@ def validate(doc: Mapping) -> None:
     _walk(doc, "doc")
     if doc.get("schema_version") != SCHEMA_VERSION or doc.get("module_id") != MODULE_ID:
         raise ValueError("wrong schema_version or module_id")
-    if not _RUN_ID.match(str(doc.get("run_id", ""))):
+    if not _RUN_ID.fullmatch(str(doc.get("run_id", ""))):
         raise ValueError("bad run_id")
+    if "baseline_run_id" in doc and not _RUN_ID.fullmatch(str(doc["baseline_run_id"])):
+        raise ValueError("bad baseline_run_id")
+    if doc.get("status") not in ("running", "done", "aborted"):
+        raise ValueError("bad status")
+    for field in ("created_at", "updated_at"):
+        if not _is_int(doc.get(field)) or not 0 <= doc[field] < MAX_INT:
+            raise ValueError(f"{field} must be an integer Unix time in seconds")
     for section in ("parameter_set", "conditions"):
         body = doc.get(section) or {}
         if len(body) > MAX_KEYS:
             raise ValueError(f"{section}: more than {MAX_KEYS} keys")
         for key, value in body.items():
+            if not isinstance(key, str) or not 1 <= len(key) <= MAX_KEYS:
+                raise ValueError(f"{section}: key {key!r} must be 1 to {MAX_KEYS} characters")
             if not isinstance(value, (bool, int, str)):
                 raise ValueError(f"{section}.{key}: only bool, int and str values are allowed")
+            if isinstance(value, int) and not isinstance(value, bool) and abs(value) >= MAX_INT:
+                raise ValueError(f"{section}.{key}: integer out of range")
             if isinstance(value, str) and len(value) > MAX_TEXT:
                 raise ValueError(f"{section}.{key}: longer than {MAX_TEXT} characters")
     if len(str(doc.get("summary", ""))) > MAX_SUMMARY:
@@ -341,44 +387,75 @@ def validate(doc: Mapping) -> None:
     names: set[str] = set()
     for metric in metrics:
         name = str(metric.get("name", ""))
-        if not _NAME.match(name) or name in names:
+        if not _NAME.fullmatch(name) or name in names:
             raise ValueError(f"bad or duplicate metric name: {name!r}")
         names.add(name)
+        for field in ("unit", "method_id"):
+            if not isinstance(metric.get(field), str) or not 1 <= len(metric[field]) <= MAX_TEXT:
+                raise ValueError(f"{name}: {field} must be 1 to {MAX_TEXT} characters")
         if metric.get("direction") not in _DIRECTIONS or metric.get("source") not in _SOURCES:
             raise ValueError(f"{name}: bad direction or source")
-        if not isinstance(metric.get("scale"), int) or not 1 <= metric["scale"] <= 10**9:
+        if not _is_int(metric.get("scale")) or not 1 <= metric["scale"] <= 10**9:
             raise ValueError(f"{name}: scale must be an integer from 1 to 1e9")
-        if not isinstance(metric.get("sample_size"), int) or metric["sample_size"] < 0:
+        if not _is_int(metric.get("sample_size")) or not 0 <= metric["sample_size"] < MAX_INT:
             raise ValueError(f"{name}: sample_size must be an integer >= 0")
-        for point in metric.get("points") or []:
-            if not all(isinstance(point.get(f), int) for f in ("t", "step", "value")):
+        points = metric.get("points") or []
+        if len(points) > MAX_POINTS:
+            raise ValueError(f"{name}: more than {MAX_POINTS} points")
+        last_step = None
+        for point in points:
+            if not all(_is_int(point.get(f)) for f in ("t", "step", "value")):
                 raise ValueError(f"{name}: points need integer t, step and value")
+            if any(abs(point[f]) >= MAX_INT for f in ("t", "step", "value")):
+                raise ValueError(f"{name}: point value out of range")
+            if last_step is not None and point["step"] < last_step:
+                raise ValueError(f"{name}: steps must not decrease")
+            last_step = point["step"]
 
 
 def _inside_git_checkout(path: Path) -> bool:
-    return any((p / ".git").exists() for p in (path, *path.parents))
+    """Whether `path` is in a work tree (`.git` dir or file) or a bare repository."""
+    for p in (path, *path.parents):
+        if (p / ".git").exists():
+            return True
+        if all((p / name).exists() for name in ("HEAD", "objects", "refs")):
+            return True
+    return False
 
 
 def write(out_dir: Path | str, doc: Mapping) -> Path:
-    """Write `harness2.<run_id>.metrics.json` atomically; never overwrite, never inside git."""
+    """Write `harness2.<run_id>.metrics.json` atomically; never overwrite, never inside git.
+
+    Only the last directory is created: the parent must already exist.
+    """
     validate(doc)
     directory = Path(out_dir).expanduser().resolve()
     if _inside_git_checkout(directory):
         raise ValueError("metrics files must not be written inside a git checkout")
-    directory.mkdir(parents=True, exist_ok=True)
+    if not directory.parent.is_dir():
+        raise ValueError(f"parent folder of the metrics directory does not exist: {directory.parent.name}")
+    directory.mkdir(exist_ok=True)
     target = directory / f"{MODULE_ID}.{doc['run_id']}.metrics.json"
     text = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
-    if len(text.encode("utf-8")) > MAX_BYTES:
+    data = text.encode("utf-8")
+    if len(data) > MAX_BYTES:
         raise ValueError("metrics file would exceed 1 MiB")
     tmp = directory / f".{target.name}.{os.getpid()}.tmp"
-    tmp.write_text(text, encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         # A hard link fails when the target exists, so an existing file is never replaced.
         os.link(tmp, target)
     except FileExistsError:
-        raise FileExistsError(
-            f"metrics file already exists (files are only added): {target.name}"
-        ) from None
+        if target.exists():
+            raise FileExistsError(
+                f"metrics file already exists (files are only added): {target.name}"
+            ) from None
+        raise
     finally:
         tmp.unlink(missing_ok=True)
     return target

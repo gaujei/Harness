@@ -40,18 +40,28 @@ from . import judge as judge_cli
 _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
 
 
-def _ledgers_and_fallbacks(ns_dir: Path, modes: tuple[str, ...]) -> tuple[list[dict], int]:
-    """Per-task ledger dicts and the fall-back count over the sweep's summary.json files."""
+def _read_summaries(ns_dir: Path, mode: str) -> tuple[list[dict], int, list[str]]:
+    """One mode's ledgers (with the selector's spend added as `selection_usd`), its fall-back
+    count and the domains, read from the sweep's summary.json files."""
     ledgers: list[dict] = []
     fell_back = 0
+    domains: list[str] = []
     for path in sorted(ns_dir.glob("*/summary.json")):
         summary = json.loads(path.read_text(encoding="utf-8"))
-        for mode in modes:
-            record = (summary.get("modes") or {}).get(mode) or {}
-            fell_back += len(record.get("fell_back") or [])
-            if isinstance(record.get("ledger"), dict):
-                ledgers.append(record["ledger"])
-    return ledgers, fell_back
+        if summary.get("domain"):
+            domains.append(str(summary["domain"]))
+        record = (summary.get("modes") or {}).get(mode) or {}
+        fell_back += len(record.get("fell_back") or [])
+        if isinstance(record.get("ledger"), dict):
+            chosen = (summary.get("selections") or {}).get(mode) or {}
+            ledgers.append(
+                {
+                    **record["ledger"],
+                    "task_id": record["ledger"].get("task_id") or summary.get("task_id") or path.parent.name,
+                    "selection_usd": float(chosen.get("usd") or 0.0),
+                }
+            )
+    return ledgers, fell_back, domains
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -105,37 +115,46 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     sweep_file = root / "sweep.json"
     sweep = json.loads(sweep_file.read_text(encoding="utf-8")) if sweep_file.is_file() else None
-    ledgers, fell_back = _ledgers_and_fallbacks(ns_dir, modes)
+    # sweep.json is one file for the whole root: use it only when it is this sweep's.
+    if sweep is not None and (sweep.get("k") != args.k or sweep.get("seed") != args.seed):
+        sweep = None
 
     now = int(time.time())
-    run_id = args.run_id or time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
-    run_id = f"{args.bench}-k{args.k}-{run_id}" if args.run_id is None else run_id
-    mode_name = modes[0] if len(modes) == 1 else "both"
-    try:
-        doc = metrics_export.build(
-            run_id=run_id,
-            module_version=__version__,
-            rows=rows,
-            k=args.k,
-            mode=mode_name,
-            benchmark=args.bench,
-            sweep=sweep,
-            ledgers=ledgers,
-            fell_back=fell_back if ledgers else None,
-            models={
-                "proposer": args.proposer_model,
-                "selector": args.selector_model,
-                "judge": args.judge_model,
-            },
-            seed=args.seed,
-            baseline_run_id=args.baseline_run_id,
-            now=now,
-        )
-        path = metrics_export.write(args.metrics_dir, doc)
-    except (ValueError, FileExistsError) as exc:
-        print(f"not written: {exc}", file=sys.stderr)
-        return 1
-    print(path)
+    base_id = args.run_id or f"{args.bench}-k{args.k}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(now))}"
+    written: list[Path] = []
+    for mode in modes:
+        mode_rows = [r for r in rows if r.mode == mode]
+        if not mode_rows:
+            continue
+        ledgers, fell_back, domains = _read_summaries(ns_dir, mode)
+        run_id = base_id if len(modes) == 1 else f"{base_id}-{mode}"
+        try:
+            doc = metrics_export.build(
+                run_id=run_id,
+                module_version=__version__,
+                rows=mode_rows,
+                k=args.k,
+                mode=mode,
+                benchmark=args.bench,
+                sweep=sweep,
+                domains=domains,
+                ledgers=ledgers,
+                fell_back=fell_back if ledgers else None,
+                models={
+                    "proposer": args.proposer_model,
+                    "selector": args.selector_model,
+                    "judge": args.judge_model,
+                },
+                seed=args.seed,
+                baseline_run_id=args.baseline_run_id,
+                now=now,
+            )
+            written.append(metrics_export.write(args.metrics_dir, doc))
+        except (ValueError, OSError) as exc:
+            print(f"not written ({mode}): {exc}", file=sys.stderr)
+            return 1
+    for path in written:
+        print(path)
     return 0
 
 

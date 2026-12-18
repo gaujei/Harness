@@ -41,7 +41,10 @@ ROWS = [
     _row("secret/task-two", 2, 2, all_pass=True),
     _row("secret/task-three", 0, 3, label="base", base=True),
 ]
-LEDGERS = [{"R": 4, "P": 3, "usd": 0.5}, {"R": 4, "P": 3, "usd": 0.25}]
+LEDGERS = [
+    {"task_id": "secret/task-one", "R": 4, "P": 3, "usd": 0.5, "selection_usd": 0.125},
+    {"task_id": "secret/task-two", "R": 4, "P": 3, "usd": 0.25},
+]
 SWEEP = {
     "domain_order": ["accounting"],
     "started_at": "2026-12-19T01:00:00+00:00",
@@ -58,6 +61,7 @@ def _doc(**kw):
         mode="agg",
         benchmark="demo",
         sweep=SWEEP,
+        domains=["accounting"],
         ledgers=LEDGERS,
         fell_back=1,
         models={"proposer": "m-a", "selector": "m-a", "judge": "m-j"},
@@ -82,7 +86,8 @@ def test_values_are_exact_integers():
     assert m["pass_rate"]["scale"] == 1_000_000 and m["pass_rate"]["source"] == "derived"
     assert m["all_pass_tasks"]["points"][0]["value"] == 1
     assert m["kept_base"]["points"][0]["value"] == 1
-    assert m["cost_usd_micro"]["points"][0]["value"] == 750_000
+    # ledger spend plus the selector's spend, which the ledger does not record
+    assert m["cost_usd_micro"]["points"][0]["value"] == 875_000
     assert m["rollouts_r"]["points"][0]["value"] == 8
     assert m["sessions_p"]["points"][0]["value"] == 6
     assert m["fell_back"]["points"][0]["value"] == 1
@@ -123,7 +128,7 @@ def test_no_floats_and_no_task_content():
 
 
 def test_unmeasured_values_are_left_out_not_zero():
-    doc = _doc(rows=[], ledgers=(), fell_back=None, sweep=None)
+    doc = _doc(rows=[], ledgers=(), fell_back=None, sweep=None, domains=())
     assert doc["metrics"] == []
     only_rows = _doc(ledgers=(), fell_back=None, sweep=None)
     names = set(_by_name(only_rows))
@@ -201,3 +206,101 @@ def test_write_refuses_inside_a_git_checkout(tmp_path):
     with pytest.raises(ValueError, match="git checkout"):
         M.write(tmp_path / "repo" / "metrics", _doc())
     assert not (tmp_path / "repo" / "metrics").exists()
+
+
+def test_sample_size_counts_distinct_tasks():
+    rows = [*ROWS, _row("secret/task-one", 1, 1)]  # a second row for an already counted task
+    m = _by_name(_doc(rows=rows))
+    assert m["pass_num"]["sample_size"] == 3
+    assert m["cost_usd_micro"]["sample_size"] == 2
+    assert m["fell_back"]["sample_size"] == 3
+
+
+def test_one_file_holds_one_mode():
+    with pytest.raises(ValueError, match="one mode"):
+        _doc(rows=[*ROWS, _row("secret/task-one", 1, 1, mode="seq")])
+
+
+def test_domain_comes_from_the_summaries_not_the_sweep_file():
+    assert _doc(domains=["accounting"])["conditions"]["domain"] == "accounting"
+    assert _doc(domains=["a", "b"])["conditions"]["domain"] == "multi"
+    assert _doc(domains=[])["conditions"]["domain"] == "unknown"
+    long = _doc(domains=["x" * 100])["conditions"]["domain"]
+    assert len(long) <= 64 and long != "x" * 64
+
+
+def test_validate_enforces_the_limits():
+    def broken(edit):
+        doc = _doc()
+        edit(doc)
+        with pytest.raises(ValueError):
+            M.validate(doc)
+
+    broken(lambda d: d["metrics"][0].update(points=[{"t": 1, "step": i, "value": 0} for i in range(2001)]))
+    broken(lambda d: d["conditions"].update({"k" * 65: 1}))
+    broken(lambda d: d.update(status="zzz"))
+    broken(lambda d: d.update(created_at="x"))
+    broken(lambda d: d["metrics"][0].update(sample_size=True))
+    broken(lambda d: d["metrics"][0]["points"][0].update(value=True))
+    broken(lambda d: d["metrics"][0]["points"][0].update(value=2**53 + 1))
+    broken(lambda d: d["metrics"][0].update(points=[{"t": 1, "step": 2, "value": 0}, {"t": 2, "step": 1, "value": 0}]))
+    broken(lambda d: d["metrics"][0].update(name="x" * 65))
+    broken(lambda d: d["metrics"][0].update(unit="u" * 65))
+    broken(lambda d: d.update(baseline_run_id="../x"))
+    broken(lambda d: d.update(summary="s" * 121))
+
+
+def test_baseline_run_id_is_checked():
+    with pytest.raises(ValueError):
+        _doc(baseline_run_id="a/../b")
+    assert _doc(baseline_run_id="demo-k1-0000")["baseline_run_id"] == "demo-k1-0000"
+
+
+def test_run_id_with_trailing_newline_is_refused():
+    with pytest.raises(ValueError):
+        _doc(run_id="abc\n")
+
+
+def test_overlong_values_are_refused_not_cut():
+    with pytest.raises(ValueError, match="longer"):
+        _doc(module_version="v" * 65)
+    with pytest.raises(ValueError, match="longer"):
+        _doc(models={"judge": "m" * 65})
+
+
+def test_free_text_values_must_look_like_identifiers():
+    for bad in ("two words", "../x", "a\\b", "/abs/path", "host name.local x"):
+        with pytest.raises(ValueError):
+            _doc(models={"judge": bad})
+    ok = _doc(models={"judge": "lmstudio-community/qwen3.6-35b-a3b-mlx"})
+    assert ok["conditions"]["judge_model"].startswith("lmstudio-community/")
+
+
+def test_lone_surrogates_are_refused():
+    with pytest.raises(ValueError):
+        _doc(summary="bad \ud800 text")
+
+
+def test_write_creates_only_the_last_directory(tmp_path):
+    with pytest.raises(ValueError, match="parent"):
+        M.write(tmp_path / "a" / "b", _doc())
+    assert not (tmp_path / "a").exists()
+
+
+def test_write_cleans_up_when_linking_fails(tmp_path, monkeypatch):
+    def no_link(*a, **k):
+        raise OSError(1, "operation not permitted")
+
+    monkeypatch.setattr(M.os, "link", no_link)
+    with pytest.raises(OSError):
+        M.write(tmp_path, _doc())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_refuses_a_bare_repository(tmp_path):
+    bare = tmp_path / "bare.git"
+    for name in ("objects", "refs"):
+        (bare / name).mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="git"):
+        M.write(bare / "out", _doc())
