@@ -192,6 +192,31 @@ def test_build_rejects_cwd_and_its_ancestors(tmp_path, monkeypatch):
     assert keep.read_text(encoding="utf-8") == "keep"
 
 
+def test_check_dest_rejects_cwd_with_different_letter_case(tmp_path, monkeypatch):
+    # On a case-insensitive filesystem the same directory can be spelled in other cases;
+    # resolve() does not restore the on-disk case, so the check compares by identity.
+    work = tmp_path / "Work"
+    inner = work / "Inner"
+    inner.mkdir(parents=True)
+    swapped = Path(str(inner).swapcase())
+    if not swapped.exists():
+        pytest.skip("filesystem is case-sensitive")
+    monkeypatch.chdir(inner)
+    for dest in (swapped, Path(str(work).swapcase()), Path(str(work).lower())):
+        with pytest.raises(ValueError, match="unsafe context destination"):
+            context._check_dest(dest)
+
+
+def test_check_dest_refuses_when_cwd_is_gone(tmp_path, monkeypatch):
+    # Without a working directory the check cannot tell what is safe, so it refuses.
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        context._check_dest(tmp_path / "anything")
+
+
 def test_check_dest_accepts_children_and_siblings_of_cwd(tmp_path, monkeypatch):
     work = tmp_path / "work"
     inner = work / "inner"

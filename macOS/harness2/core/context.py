@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,14 +58,28 @@ def _check_dest(dest: Path | str) -> Path:
     resolved = path.resolve()
     if resolved == Path(resolved.anchor):
         raise ValueError(f"unsafe context destination: {dest!r}")
-    # The working directory and its ancestors hold the project the process runs in.
+    # The working directory and its ancestors hold the project the process runs in. Without a
+    # working directory there is nothing to compare with, so refuse rather than guess.
     try:
         cwd = Path.cwd().resolve()
     except OSError:
-        cwd = None
-    if cwd is not None and (resolved == cwd or resolved in cwd.parents):
-        raise ValueError(f"unsafe context destination: {dest!r}")
+        raise ValueError(f"unsafe context destination (no working directory): {dest!r}")
+    for held in (cwd, *cwd.parents):
+        if resolved == held or _same_directory(resolved, held):
+            raise ValueError(f"unsafe context destination: {dest!r}")
     return path
+
+
+def _same_directory(a: Path, b: Path) -> bool:
+    """Whether two paths are the same directory on disk, whatever their spelling.
+
+    `resolve()` does not restore letter case on a case-insensitive filesystem, so equal
+    directories can compare unequal as paths; the file identity settles it.
+    """
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 @dataclass
