@@ -1,0 +1,416 @@
+# Copyright 2026 Harness² macOS Adaptation Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""core.metrics_export: the sweep metrics file (integers only, aggregates only, add-only)."""
+
+import json
+
+import pytest
+
+from harness2.core import metrics_export as M
+from harness2.core.judge import Scored
+
+
+def _row(task, passed, total, *, label="agg1", base=False, all_pass=False, k=1, mode="agg"):
+    return Scored(
+        task_id=task,
+        mode=mode,
+        k=k,
+        label=label,
+        run_id="r-" + task,
+        chosen_is_base=base,
+        n_passed=passed,
+        n_criteria=total,
+        all_pass=all_pass,
+    )
+
+
+ROWS = [
+    _row("secret/task-one", 3, 4, all_pass=False),
+    _row("secret/task-two", 2, 2, all_pass=True),
+    _row("secret/task-three", 0, 3, label="base", base=True),
+]
+LEDGERS = [
+    {"task_id": "secret/task-one", "R": 4, "P": 3, "usd": 0.5, "selection_usd": 0.125},
+    {"task_id": "secret/task-two", "R": 4, "P": 3, "usd": 0.25},
+]
+SWEEP = {
+    "domain_order": ["accounting"],
+    "started_at": "2026-12-19T01:00:00+00:00",
+    "finished_at": "2026-12-19T01:00:02.500000+00:00",
+}
+
+
+def _doc(**kw):
+    args = dict(
+        run_id="demo-k1-0001",
+        module_version="abc1234",
+        rows=ROWS,
+        k=1,
+        mode="agg",
+        benchmark="demo",
+        sweep=SWEEP,
+        domains=["accounting"],
+        ledgers=LEDGERS,
+        fell_back=1,
+        models={"proposer": "m-a", "selector": "m-a", "judge": "m-j"},
+        seed=7,
+        now=1_800_000_000,
+        platform="macOS",
+    )
+    args.update(kw)
+    return M.build(**args)
+
+
+def _by_name(doc):
+    return {m["name"]: m for m in doc["metrics"]}
+
+
+def test_values_are_exact_integers():
+    m = _by_name(_doc())
+    assert m["pass_num"]["points"][0]["value"] == 5
+    assert m["pass_den"]["points"][0]["value"] == 9
+    # 5/9 rounded down at 1e6
+    assert m["pass_rate"]["points"][0]["value"] == 555555
+    assert m["pass_rate"]["scale"] == 1_000_000 and m["pass_rate"]["source"] == "derived"
+    assert m["all_pass_tasks"]["points"][0]["value"] == 1
+    assert m["kept_base"]["points"][0]["value"] == 1
+    # ledger spend plus the selector's spend, which the ledger does not record
+    assert m["cost_usd_micro"]["points"][0]["value"] == 875_000
+    assert m["rollouts_r"]["points"][0]["value"] == 8
+    assert m["sessions_p"]["points"][0]["value"] == 6
+    assert m["fell_back"]["points"][0]["value"] == 1
+    assert m["wall_ms"]["points"][0]["value"] == 2500
+    assert m["pass_num"]["sample_size"] == 3
+    assert m["cost_usd_micro"]["sample_size"] == 2
+
+
+def test_directions_and_header():
+    doc = _doc()
+    m = _by_name(doc)
+    assert m["pass_rate"]["direction"] == "higher_better"
+    assert m["cost_usd_micro"]["direction"] == "lower_better"
+    assert m["fell_back"]["direction"] == "lower_better"
+    assert m["pass_den"]["direction"] == "none"
+    assert doc["schema_version"] == "1" and doc["module_id"] == "harness2"
+    assert doc["created_at"] == doc["updated_at"] == 1_800_000_000
+    assert doc["conditions"]["k"] == 1 and doc["conditions"]["domain"] == "accounting"
+    assert doc["parameter_set"]["seed"] == 7
+    assert "baseline_run_id" not in doc
+
+
+def test_no_floats_and_no_task_content():
+    text = json.dumps(_doc())
+
+    def no_float(v):
+        if isinstance(v, float):
+            raise AssertionError("float in document")
+        if isinstance(v, dict):
+            for x in v.values():
+                no_float(x)
+        if isinstance(v, list):
+            for x in v:
+                no_float(x)
+
+    no_float(json.loads(text))
+    assert "secret" not in text and "task-one" not in text and "/Users" not in text
+
+
+def test_unmeasured_values_are_left_out_not_zero():
+    doc = _doc(rows=[], ledgers=(), fell_back=None, sweep=None, domains=())
+    assert doc["metrics"] == []
+    only_rows = _doc(ledgers=(), fell_back=None, sweep=None)
+    names = set(_by_name(only_rows))
+    assert "cost_usd_micro" not in names and "fell_back" not in names and "wall_ms" not in names
+    assert "pass_num" in names
+
+
+def test_ungraded_rows_do_not_count():
+    bad = Scored(task_id="x", mode="agg", k=1, label="agg1", run_id="r", chosen_is_base=False)
+    m = _by_name(_doc(rows=[*ROWS, bad]))
+    assert m["pass_num"]["sample_size"] == 3
+    assert M.task_set_fp(["a"]) != M.task_set_fp(["a", "b"])
+
+
+def test_zero_denominator_has_no_rate():
+    zero = [_row("t", 0, 0)]
+    m = _by_name(_doc(rows=zero))
+    assert "pass_rate" not in m
+
+
+def test_task_set_fp_ignores_order_and_hides_ids():
+    a = M.task_set_fp(["b", "a", "c"])
+    assert a == M.task_set_fp(["c", "a", "b"])
+    assert len(a) == 32 and set(a) <= set("0123456789abcdef")
+    assert a != M.task_set_fp(["a", "b"])
+
+
+def test_mixed_k_is_refused():
+    with pytest.raises(ValueError, match="different k"):
+        _doc(rows=[*ROWS, _row("t4", 1, 1, k=2)])
+
+
+def test_bad_run_id_and_status_refused():
+    for run_id in ("Upper", "has space", "", "x" * 65, "../x"):
+        with pytest.raises(ValueError):
+            _doc(run_id=run_id)
+    with pytest.raises(ValueError, match="status"):
+        _doc(status="finished")
+
+
+def test_validate_rejects_floats_and_wrong_types():
+    doc = _doc()
+    doc["metrics"][0]["points"][0]["value"] = 1.5
+    with pytest.raises(ValueError, match="floating"):
+        M.validate(doc)
+    doc = _doc()
+    doc["conditions"]["k"] = 1.0
+    with pytest.raises(ValueError):
+        M.validate(doc)
+    doc = _doc()
+    doc["conditions"]["bad"] = ["list"]
+    with pytest.raises(ValueError, match="only bool, int and str"):
+        M.validate(doc)
+
+
+def test_models_default_to_unknown_not_blank():
+    doc = _doc(models=None)
+    assert doc["conditions"]["proposer_model"] == "unknown"
+
+
+def test_write_adds_file_atomically_and_never_overwrites(tmp_path):
+    doc = _doc()
+    out = tmp_path / "metrics"
+    path = M.write(out, doc)
+    assert path.name == "harness2.demo-k1-0001.metrics.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["run_id"] == "demo-k1-0001"
+    assert [p.name for p in out.iterdir()] == [path.name]  # no temp file left
+    with pytest.raises(FileExistsError):
+        M.write(out, doc)
+    assert json.loads(path.read_text(encoding="utf-8"))["run_id"] == "demo-k1-0001"
+
+
+def test_write_refuses_inside_a_git_checkout(tmp_path):
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    with pytest.raises(ValueError, match="git checkout"):
+        M.write(tmp_path / "repo" / "metrics", _doc())
+    assert not (tmp_path / "repo" / "metrics").exists()
+
+
+def test_sample_size_counts_distinct_tasks():
+    rows = [*ROWS, _row("secret/task-one", 1, 1)]  # a second row for an already counted task
+    m = _by_name(_doc(rows=rows))
+    assert m["pass_num"]["sample_size"] == 3
+    assert m["cost_usd_micro"]["sample_size"] == 2
+    assert m["fell_back"]["sample_size"] == 3
+
+
+def test_one_file_holds_one_mode():
+    with pytest.raises(ValueError, match="one mode"):
+        _doc(rows=[*ROWS, _row("secret/task-one", 1, 1, mode="seq")])
+
+
+def test_domain_comes_from_the_summaries_not_the_sweep_file():
+    assert _doc(domains=["accounting"])["conditions"]["domain"] == "accounting"
+    assert _doc(domains=["a", "b"])["conditions"]["domain"] == "multi"
+    assert _doc(domains=[])["conditions"]["domain"] == "unknown"
+    long = _doc(domains=["x" * 100])["conditions"]["domain"]
+    assert len(long) <= 64 and long != "x" * 64
+
+
+def test_validate_enforces_the_limits():
+    def broken(edit):
+        doc = _doc()
+        edit(doc)
+        with pytest.raises(ValueError):
+            M.validate(doc)
+
+    broken(lambda d: d["metrics"][0].update(points=[{"t": 1, "step": i, "value": 0} for i in range(2001)]))
+    broken(lambda d: d["conditions"].update({"k" * 65: 1}))
+    broken(lambda d: d.update(status="zzz"))
+    broken(lambda d: d.update(created_at="x"))
+    broken(lambda d: d["metrics"][0].update(sample_size=True))
+    broken(lambda d: d["metrics"][0]["points"][0].update(value=True))
+    broken(lambda d: d["metrics"][0]["points"][0].update(value=2**53 + 1))
+    broken(lambda d: d["metrics"][0].update(points=[{"t": 1, "step": 2, "value": 0}, {"t": 2, "step": 1, "value": 0}]))
+    broken(lambda d: d["metrics"][0].update(name="x" * 65))
+    broken(lambda d: d["metrics"][0].update(unit="u" * 65))
+    broken(lambda d: d.update(baseline_run_id="../x"))
+    broken(lambda d: d.update(summary="s" * 121))
+
+
+def test_baseline_run_id_is_checked():
+    with pytest.raises(ValueError):
+        _doc(baseline_run_id="a/../b")
+    assert _doc(baseline_run_id="demo-k1-0000")["baseline_run_id"] == "demo-k1-0000"
+
+
+def test_run_id_with_trailing_newline_is_refused():
+    with pytest.raises(ValueError):
+        _doc(run_id="abc\n")
+
+
+def test_overlong_values_are_refused_not_cut():
+    with pytest.raises(ValueError, match="longer"):
+        _doc(module_version="v" * 65)
+    with pytest.raises(ValueError, match="longer"):
+        _doc(models={"judge": "m" * 65})
+
+
+def test_free_text_values_must_look_like_identifiers():
+    for bad in ("two words", "../x", "a\\b", "/abs/path", "host name.local x"):
+        with pytest.raises(ValueError):
+            _doc(models={"judge": bad})
+    ok = _doc(models={"judge": "lmstudio-community/qwen3.6-35b-a3b-mlx"})
+    assert ok["conditions"]["judge_model"].startswith("lmstudio-community/")
+
+
+def test_lone_surrogates_are_refused():
+    with pytest.raises(ValueError):
+        _doc(summary="bad \ud800 text")
+
+
+def test_write_creates_only_the_last_directory(tmp_path):
+    with pytest.raises(ValueError, match="parent"):
+        M.write(tmp_path / "a" / "b", _doc())
+    assert not (tmp_path / "a").exists()
+
+
+def test_write_cleans_up_when_linking_fails(tmp_path, monkeypatch):
+    def no_link(*a, **k):
+        raise OSError(1, "operation not permitted")
+
+    monkeypatch.setattr(M.os, "link", no_link)
+    with pytest.raises(OSError):
+        M.write(tmp_path, _doc())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_refuses_a_bare_repository(tmp_path):
+    bare = tmp_path / "bare.git"
+    for name in ("objects", "refs"):
+        (bare / name).mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="git"):
+        M.write(bare / "out", _doc())
+
+
+# ---- second review round -------------------------------------------------------------------
+def test_identifiers_do_not_look_like_emails_hosts_or_paths():
+    for bad in ("a@b.com", "name@host.local", "Users/me/secret", "home/me", "a/b/c", "/etc/passwd", "x@"):
+        with pytest.raises(ValueError):
+            _doc(models={"judge": bad})
+    for good in ("qwen3.8-27b", "org/model-name", "lmstudio-community/qwen3.6-35b-a3b-mlx", "model@q4_k_m"):
+        assert _doc(models={"judge": good})["conditions"]["judge_model"] == good
+
+
+def test_domain_label_never_keeps_an_at_sign_or_a_path():
+    assert "@" not in _doc(domains=["a@b.com"])["conditions"]["domain"]
+    assert "/" not in _doc(domains=["Finance / Ops"])["conditions"]["domain"]
+
+
+def test_validate_checks_what_the_first_round_missed():
+    def broken(edit, exc=ValueError):
+        doc = _doc()
+        edit(doc)
+        with pytest.raises(exc):
+            M.validate(doc)
+
+    broken(lambda d: d["conditions"].update({"a\nb": 1}))
+    broken(lambda d: d["metrics"][0].update(downsampled="maybe"))
+    broken(lambda d: d["metrics"][0].pop("points"))
+    broken(lambda d: d.update(updated_at=d["created_at"] - 1))
+    broken(lambda d: d.update(summary=5))
+    broken(lambda d: d.pop("module_version"))
+    broken(lambda d: d["metrics"][0].update(unit="ms‮"))
+    broken(lambda d: d["metrics"][0].update(method_id="a‏b"))
+    broken(lambda d: d.update(conditions=["not", "a", "dict"]))
+    broken(lambda d: d.update(metrics=["not a dict"]))
+
+
+def test_a_non_finite_cost_is_refused_cleanly():
+    bad = [{"task_id": "t", "R": 1, "P": 1, "usd": float("inf")}]
+    with pytest.raises(ValueError, match="finite"):
+        _doc(ledgers=bad)
+    with pytest.raises(ValueError, match="finite"):
+        _doc(ledgers=[{"task_id": "t", "usd": float("nan")}])
+
+
+def test_wall_time_with_mixed_date_types_is_left_out_not_a_crash():
+    sweep = {"started_at": "2026-12-19T01:00:00", "finished_at": "2026-12-19T01:00:02+00:00"}
+    assert "wall_ms" not in _by_name(_doc(sweep=sweep))
+
+
+def test_target_name_is_the_file_write_would_create(tmp_path):
+    doc = _doc()
+    assert M.target_path(tmp_path, doc["run_id"]) == M.write(tmp_path, doc)
+
+
+# ---- privacy: shapes that must never reach a metrics file ----------------------------------
+PRIVATE_SHAPES = [
+    "host.example.com", "my-mac.local", "localhost", "printer.lan", "db.internal",
+    "1.2.3.4", "192.168.0.10", "user@host", "abc@localhost", "a@b.com",
+    "sk-abcdefghijklmnop1234567890", "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "glpat-abcdefghijklmnopqrst", "AKIAABCDEFGHIJKLMNOP", "xoxb-1234567890-abcdef",
+    "abcdEFGH1234abcdEFGH1234abcdEFGH1234abcdEFGH1234",
+    "C:/Users", "c:/x", "D:\\data", "Users/me/secret", "/etc/passwd", "~/x", "file.json", "notes.txt",
+]
+FINE_IDENTIFIERS = ["qwen3.8-27b", "org/model-name", "model@q4_k_m", "llama-3.1-8b-instruct", "gpt-oss-20b", "unknown"]
+
+
+def test_private_shapes_are_refused_as_model_codes():
+    for bad in PRIVATE_SHAPES:
+        with pytest.raises(ValueError):
+            _doc(models={"judge": bad})
+    for good in FINE_IDENTIFIERS:
+        assert _doc(models={"judge": good})["conditions"]["judge_model"] == good
+
+
+def test_private_shapes_never_become_a_domain_label():
+    for bad in PRIVATE_SHAPES:
+        label = _doc(domains=[bad])["conditions"]["domain"]
+        assert label.startswith("d-") or label in {"unknown", "multi"}, (bad, label)
+        for shape in ("@", "/", "\\", ":", "~"):
+            assert shape not in label
+
+
+def test_validate_refuses_private_text_in_every_free_field():
+    def broken(edit):
+        doc = _doc()
+        edit(doc)
+        with pytest.raises(ValueError, match="private"):
+            M.validate(doc)
+
+    broken(lambda d: d["conditions"].update(extra="/Users/bob/secret"))
+    broken(lambda d: d["conditions"].update(extra="bob@corp.com"))
+    broken(lambda d: d["parameter_set"].update(extra="C:/Users/bob"))
+    broken(lambda d: d["parameter_set"].update(extra="10.0.0.7"))
+    broken(lambda d: d.update(module_version="host.local"))
+    broken(lambda d: d.update(summary="mail bob@corp.com"))
+    broken(lambda d: d.update(summary="in /Users/bob/x"))
+    broken(lambda d: d.update(summary="in C:\\Users\\bob"))
+    broken(lambda d: d["metrics"][0].update(unit="sk-abcdefghijklmnop1234567890"))
+
+
+def test_write_checks_privacy_too(tmp_path):
+    doc = _doc()
+    doc["conditions"]["extra"] = "bob@corp.com"
+    with pytest.raises(ValueError, match="private"):
+        M.write(tmp_path, doc)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_documents_build_makes_pass_the_privacy_check():
+    M.validate(_doc())
+    M.validate(_doc(seed=7, pool_policy="shared", base_harness_fp="a" * 32))
