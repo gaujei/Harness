@@ -18,6 +18,8 @@
 covers the pure parts that decide what a model may see.
 """
 
+from pathlib import Path
+
 import pytest
 
 from harness2.core import context
@@ -136,3 +138,55 @@ def test_harness_tree_with_marker_in_name_is_refused():
 
 def test_clean_harness_tree_is_accepted():
     context.assert_tree_has_no_grader_verdicts({"systemprompt.md": "Reconcile the ledger.\n"})
+
+
+# --- D-12 (ported from win/docs WIN-FIX-D12): never rmtree a dangerous destination ---------
+
+
+def _guard_rmtree(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("rmtree must not run for an unsafe destination")
+
+    monkeypatch.setattr(context.shutil, "rmtree", fail)
+
+
+def test_build_rejects_empty_and_dot_dest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    keep = tmp_path / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    _guard_rmtree(monkeypatch)
+    for dest in ("", ".", "  "):
+        with pytest.raises(ValueError, match="unsafe context destination"):
+            context.build(dest, None, "t1")
+    assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_build_rejects_symlink_dest(tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    target.mkdir()
+    keep = target / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    _guard_rmtree(monkeypatch)
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        context.build(link, None, "t1")
+    assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_build_rejects_filesystem_root(tmp_path, monkeypatch):
+    _guard_rmtree(monkeypatch)
+    with pytest.raises(ValueError, match="unsafe context destination"):
+        context.build(Path(tmp_path.anchor), None, "t1")
+
+
+def test_check_dest_accepts_ordinary_destinations(tmp_path):
+    existing = tmp_path / "evidence"
+    existing.mkdir()
+    (existing / "old.txt").write_text("old", encoding="utf-8")
+    assert context._check_dest(existing) == existing
+    assert context._check_dest(str(tmp_path / "not-yet-created")) == tmp_path / "not-yet-created"
+    assert context._check_dest(tmp_path / "a" / ".." / "b") == tmp_path / "a" / ".." / "b"

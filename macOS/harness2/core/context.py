@@ -37,6 +37,25 @@ from . import tree as harness_tree
 from .spec import BenchmarkAdapter, RunView
 
 
+def _check_dest(dest: Path | str) -> Path:
+    """Refuse destinations whose cleanup (`rmtree`) could escape the intended tree.
+
+    Ported from the Windows port's D-12 fix: an empty or "." destination, a symlink, or a
+    filesystem root must never be deleted. (Windows junctions are handled in the Windows
+    port; they do not exist on macOS.)
+    """
+    raw = str(dest)
+    if not raw.strip() or raw.strip() == ".":
+        raise ValueError(f"unsafe context destination: {dest!r}")
+    path = Path(dest)
+    if path.is_symlink():
+        raise ValueError(f"unsafe context destination: {dest!r}")
+    resolved = path.resolve()
+    if resolved == Path(resolved.anchor):
+        raise ValueError(f"unsafe context destination: {dest!r}")
+    return path
+
+
 @dataclass
 class ContextTree:
     """A built evidence tree, plus what actually landed in it."""
@@ -119,7 +138,7 @@ def build(
     recorded as a stage error; only the trajectory and deliverable readers are caught,
     because their failure is itself evidence.
     """
-    dest = Path(dest)
+    dest = _check_dest(dest)
 
     if dest.exists():
         shutil.rmtree(dest)
