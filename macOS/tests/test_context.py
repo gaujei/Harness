@@ -161,6 +161,21 @@ def test_build_rejects_empty_and_dot_dest(tmp_path, monkeypatch):
     assert keep.read_text(encoding="utf-8") == "keep"
 
 
+def test_build_rejects_parent_reference_dest(tmp_path, monkeypatch):
+    # "..", "x/.." and "../.." resolve to a directory above the intended tree; deleting them
+    # would remove the parent. A ".." in the middle (a/../b) is still an ordinary path.
+    work = tmp_path / "work"
+    (work / "sub").mkdir(parents=True)
+    keep = work / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    monkeypatch.chdir(work / "sub")
+    _guard_rmtree(monkeypatch)
+    for dest in ("..", "sub/..", "../..", "../", Path(".."), str(work / "sub" / "..")):
+        with pytest.raises(ValueError, match="unsafe context destination"):
+            context.build(dest, None, "t1")
+    assert keep.read_text(encoding="utf-8") == "keep"
+
+
 def test_build_rejects_symlink_dest(tmp_path, monkeypatch):
     target = tmp_path / "target"
     target.mkdir()

@@ -40,14 +40,17 @@ from .spec import BenchmarkAdapter, RunView
 def _check_dest(dest: Path | str) -> Path:
     """Refuse destinations whose cleanup (`rmtree`) could escape the intended tree.
 
-    Ported from the Windows port's D-12 fix: an empty or "." destination, a symlink, or a
-    filesystem root must never be deleted. (Windows junctions are handled in the Windows
+    Ported from the Windows port's D-12 fix: an empty or "." destination, one ending in "..",
+    a symlink, or a filesystem root must never be deleted. (Windows junctions are handled in the Windows
     port; they do not exist on macOS.)
     """
     raw = str(dest)
     if not raw.strip() or raw.strip() == ".":
         raise ValueError(f"unsafe context destination: {dest!r}")
     path = Path(dest)
+    # A destination that ends in ".." names a directory above the one meant to be rebuilt.
+    if not path.parts or path.parts[-1] == "..":
+        raise ValueError(f"unsafe context destination: {dest!r}")
     if path.is_symlink():
         raise ValueError(f"unsafe context destination: {dest!r}")
     resolved = path.resolve()
