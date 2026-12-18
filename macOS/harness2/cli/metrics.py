@@ -105,34 +105,49 @@ def main(argv: list[str] | None = None) -> int:
     if not judged.is_file():
         print(f"no judged rows for k={args.k}; run harness2.cli.judge first", file=sys.stderr)
         return 1
-    rows = [
+    try:
+        return _export(args, modes, root, ns_dir, judged)
+    except (ValueError, OSError, TypeError, KeyError, OverflowError, AttributeError) as exc:
+        # unreadable or odd input files and refused documents end here, never as a traceback
+        print(f"not written: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
+    all_rows = [
         judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r})
         for r in json.loads(judged.read_text(encoding="utf-8"))
         if r.get("mode") in modes
     ]
-    if not rows:
-        print("no judged rows for the requested modes", file=sys.stderr)
+    missing = [m for m in modes if not any(r.mode == m for r in all_rows)]
+    if missing:
+        print(f"no judged rows for mode(s): {', '.join(missing)}", file=sys.stderr)
         return 1
     sweep_file = root / "sweep.json"
     sweep = json.loads(sweep_file.read_text(encoding="utf-8")) if sweep_file.is_file() else None
-    # sweep.json is one file for the whole root: use it only when it is this sweep's.
-    if sweep is not None and (sweep.get("k") != args.k or sweep.get("seed") != args.seed):
+    # sweep.json is one file for the whole root and covers every mode of its sweep: use it only
+    # when it is this very sweep's, and for one mode only when that is the sweep's single mode.
+    if sweep is not None and (
+        sweep.get("k") != args.k
+        or sweep.get("seed") != args.seed
+        or sweep.get("benchmark") != args.bench
+        or list(sweep.get("modes") or []) != [modes[0]] * (len(modes) == 1 and len(sweep.get("modes") or []) == 1)
+    ):
         sweep = None
 
     now = int(time.time())
     base_id = args.run_id or f"{args.bench}-k{args.k}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(now))}"
-    written: list[Path] = []
+    suffix = len(modes) > 1
+    # Build and check every file first, then write: a refusal leaves nothing behind.
+    docs = []
     for mode in modes:
-        mode_rows = [r for r in rows if r.mode == mode]
-        if not mode_rows:
-            continue
         ledgers, fell_back, domains = _read_summaries(ns_dir, mode)
-        run_id = base_id if len(modes) == 1 else f"{base_id}-{mode}"
-        try:
-            doc = metrics_export.build(
-                run_id=run_id,
+        baseline = args.baseline_run_id
+        docs.append(
+            metrics_export.build(
+                run_id=f"{base_id}-{mode}" if suffix else base_id,
                 module_version=__version__,
-                rows=mode_rows,
+                rows=[r for r in all_rows if r.mode == mode],
                 k=args.k,
                 mode=mode,
                 benchmark=args.bench,
@@ -146,13 +161,15 @@ def main(argv: list[str] | None = None) -> int:
                     "judge": args.judge_model,
                 },
                 seed=args.seed,
-                baseline_run_id=args.baseline_run_id,
+                baseline_run_id=f"{baseline}-{mode}" if baseline and suffix else baseline,
                 now=now,
             )
-            written.append(metrics_export.write(args.metrics_dir, doc))
-        except (ValueError, OSError) as exc:
-            print(f"not written ({mode}): {exc}", file=sys.stderr)
-            return 1
+        )
+    taken = [d["run_id"] for d in docs if metrics_export.target_path(args.metrics_dir, d["run_id"]).exists()]
+    if taken:
+        print(f"not written: metrics file already exists (files are only added): {', '.join(taken)}", file=sys.stderr)
+        return 1
+    written = [metrics_export.write(args.metrics_dir, d) for d in docs]
     for path in written:
         print(path)
     return 0

@@ -67,7 +67,7 @@ def test_writes_one_file_per_mode_counting_tasks(judged, tmp_path, capsys):
         assert m["pass_num"]["points"][0]["value"] == 2
         assert m["cost_usd_micro"]["sample_size"] == 2
         assert m["rollouts_r"]["points"][0]["value"] > 0
-        assert "wall_ms" in m
+        assert "wall_ms" not in m  # the sweep covered both modes: no per-mode wall time
 
 
 def test_one_mode_gives_one_file_named_by_the_run_id(judged, tmp_path):
@@ -77,15 +77,18 @@ def test_one_mode_gives_one_file_named_by_the_run_id(judged, tmp_path):
     assert [p.name for p in (tmp_path / "metrics").iterdir()] == ["harness2.solo.metrics.json"]
 
 
-def test_cost_includes_the_selector_spend(judged, tmp_path):
+def test_cost_is_exactly_ledger_plus_selector_spend(judged, tmp_path):
     for path in judged.glob("runs/*/*/summary.json"):
         summary = json.loads(path.read_text(encoding="utf-8"))
+        summary["modes"]["agg"]["ledger"]["usd"] = 0.25
         summary["selections"]["agg"]["usd"] = 0.5
         path.write_text(json.dumps(summary), encoding="utf-8")
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t1")) == 0
     m = {x["name"]: x for x in _load(tmp_path, "harness2.t1-agg.metrics.json")["metrics"]}
-    # 2 tasks x 0.5 selector spend, on top of the ledger (zero for the demo)
-    assert m["cost_usd_micro"]["points"][0]["value"] >= 1_000_000
+    # 2 tasks x (0.25 ledger + 0.5 selector)
+    assert m["cost_usd_micro"]["points"][0]["value"] == 1_500_000
+    seq = {x["name"]: x for x in _load(tmp_path, "harness2.t1-seq.metrics.json")["metrics"]}
+    assert seq["cost_usd_micro"]["points"][0]["value"] < 1_500_000  # seq was left untouched
 
 
 def test_a_sweep_file_of_another_k_is_not_used(judged, tmp_path):
@@ -143,3 +146,49 @@ def test_forwarded_from_the_main_command(judged, tmp_path):
 
     assert main(["metrics", *_args(judged, tmp_path, "--run-id", "t2")]) == 0
     assert (tmp_path / "metrics" / "harness2.t2-agg.metrics.json").is_file()
+
+
+def test_a_sweep_file_of_another_bench_or_other_modes_is_not_used(judged, tmp_path):
+    path = judged / "sweep.json"
+    sweep = json.loads(path.read_text(encoding="utf-8"))
+    sweep["benchmark"] = "other"
+    path.write_text(json.dumps(sweep), encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "a")) == 0
+    assert "wall_ms" not in {x["name"] for x in _load(tmp_path, "harness2.a-agg.metrics.json")["metrics"]}
+    # a sweep over both modes gives no per-mode wall time either
+    sweep["benchmark"] = "demo"
+    path.write_text(json.dumps(sweep), encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "b")) == 0
+    assert "wall_ms" not in {x["name"] for x in _load(tmp_path, "harness2.b-agg.metrics.json")["metrics"]}
+
+
+def test_all_or_nothing_when_one_mode_file_exists(judged, tmp_path, capsys):
+    out = tmp_path / "metrics"
+    out.mkdir()
+    (out / "harness2.t1-seq.metrics.json").write_text("{}", encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t1")) == 1
+    assert "already exists" in capsys.readouterr().err
+    assert [p.name for p in out.iterdir()] == ["harness2.t1-seq.metrics.json"]
+    assert (out / "harness2.t1-seq.metrics.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_a_requested_mode_without_rows_writes_nothing(judged, tmp_path, capsys):
+    path = judged / "runs" / "demo-oc-agg2" / "judged.json"
+    rows = [r for r in json.loads(path.read_text(encoding="utf-8")) if r["mode"] == "agg"]
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t1")) == 1
+    assert "seq" in capsys.readouterr().err
+    assert not (tmp_path / "metrics").exists()
+
+
+def test_corrupt_inputs_end_with_a_message_not_a_traceback(judged, tmp_path, capsys):
+    (judged / "runs" / "demo-oc-agg2" / "judged.json").write_text("{not json", encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t1")) == 1
+    assert "not written" in capsys.readouterr().err
+    assert not (tmp_path / "metrics").exists()
+
+
+def test_the_baseline_follows_the_mode_suffix(judged, tmp_path):
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t2", "--baseline-run-id", "t1")) == 0
+    assert _load(tmp_path, "harness2.t2-agg.metrics.json")["baseline_run_id"] == "t1-agg"
+    assert _load(tmp_path, "harness2.t2-seq.metrics.json")["baseline_run_id"] == "t1-seq"

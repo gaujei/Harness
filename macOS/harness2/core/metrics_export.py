@@ -27,10 +27,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sys
 import time
+import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -47,7 +49,11 @@ MAX_TEXT = 64  # code points, for parameter_set / conditions values
 MAX_SUMMARY = 120
 _RUN_ID = re.compile(r"[a-z0-9_-]{1,64}")
 _NAME = re.compile(r"[a-z0-9_]{1,64}")
-_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+@/-]*")
+# An identifier: one name, or `org/name`, with an optional quantisation tail `@q4_k_m`. No
+# second slash, no `@host.tld`, no leading slash, so it cannot hold an e-mail or a path.
+_PART = r"[A-Za-z0-9][A-Za-z0-9._:+-]*"
+_IDENT = re.compile(rf"{_PART}(/{_PART})?(@[A-Za-z0-9_]+)?")
+_PATHISH = {"users", "home", "volumes", "private", "var", "tmp", "etc", "opt", "usr", "root"}
 MAX_POINTS = 2000
 MAX_INT = 2**53
 _DIRECTIONS = ("higher_better", "lower_better", "none")
@@ -70,8 +76,8 @@ def _text(value: object, field: str) -> str:
     s = str(value)
     if len(s) > MAX_TEXT:
         raise ValueError(f"{field}: longer than {MAX_TEXT} characters")
-    if not _IDENT.fullmatch(s) or ".." in s:
-        raise ValueError(f"{field}: only letters, digits and . _ : + @ / - are allowed")
+    if not _IDENT.fullmatch(s) or ".." in s or s.split("/", 1)[0].lower() in _PATHISH:
+        raise ValueError(f"{field}: not an identifier (a name, `org/name`, or `name@quant`)")
     return s
 
 
@@ -82,7 +88,7 @@ def _domain(domains: Sequence[str]) -> str:
         return "unknown"
     if len(names) > 1:
         return "multi"
-    label = re.sub(r"[^A-Za-z0-9._:+@-]+", "_", names[0]).strip("_")
+    label = re.sub(r"[^A-Za-z0-9._:+-]+", "_", names[0]).strip("_")
     if not label or len(label) > MAX_TEXT:
         return "d-" + hashlib.sha256(names[0].encode("utf-8")).hexdigest()[:16]
     return label
@@ -121,9 +127,9 @@ def _wall_ms(sweep: Mapping | None) -> int | None:
     try:
         start = datetime.fromisoformat(str((sweep or {})["started_at"]))
         end = datetime.fromisoformat(str((sweep or {})["finished_at"]))
-    except (KeyError, ValueError):
+        ms = int((end - start).total_seconds() * 1000)
+    except (KeyError, ValueError, TypeError):
         return None
-    ms = int((end - start).total_seconds() * 1000)
     return ms if ms >= 0 else None
 
 
@@ -226,6 +232,10 @@ def build(
         )
 
     if ledgers:
+        for g in ledgers:
+            for key in ("usd", "selection_usd"):
+                if not math.isfinite(float(g.get(key) or 0.0)):
+                    raise ValueError(f"ledger {key} must be a finite number")
         m = len({str(g.get("task_id", i)) for i, g in enumerate(ledgers)})
         metrics.append(
             _metric(
@@ -335,13 +345,15 @@ def _walk(value: object, where: str) -> None:
         raise ValueError(f"{where}: floating point is not allowed")
     if isinstance(value, Mapping):
         for key, item in value.items():
+            if isinstance(key, str):
+                _walk(key, f"{where} key")
             _walk(item, f"{where}.{key}")
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             _walk(item, f"{where}[{index}]")
     elif isinstance(value, str):
-        if any(ord(c) < 32 or ord(c) == 127 for c in value):
-            raise ValueError(f"{where}: control character in string")
+        if any(ord(c) < 32 or ord(c) == 127 or unicodedata.category(c) in ("Cf", "Cs") for c in value):
+            raise ValueError(f"{where}: control or invisible formatting character in string")
         try:
             value.encode("utf-8")
         except UnicodeEncodeError:
@@ -366,8 +378,16 @@ def validate(doc: Mapping) -> None:
     for field in ("created_at", "updated_at"):
         if not _is_int(doc.get(field)) or not 0 <= doc[field] < MAX_INT:
             raise ValueError(f"{field} must be an integer Unix time in seconds")
+    if doc["updated_at"] < doc["created_at"]:
+        raise ValueError("updated_at is earlier than created_at")
+    if not isinstance(doc.get("module_version"), str) or not 1 <= len(doc["module_version"]) <= MAX_TEXT:
+        raise ValueError(f"module_version must be 1 to {MAX_TEXT} characters")
+    if not isinstance(doc.get("summary"), str):
+        raise ValueError("summary must be text")
     for section in ("parameter_set", "conditions"):
-        body = doc.get(section) or {}
+        body = doc.get(section)
+        if not isinstance(body, Mapping):
+            raise ValueError(f"{section} must be an object")
         if len(body) > MAX_KEYS:
             raise ValueError(f"{section}: more than {MAX_KEYS} keys")
         for key, value in body.items():
@@ -379,13 +399,17 @@ def validate(doc: Mapping) -> None:
                 raise ValueError(f"{section}.{key}: integer out of range")
             if isinstance(value, str) and len(value) > MAX_TEXT:
                 raise ValueError(f"{section}.{key}: longer than {MAX_TEXT} characters")
-    if len(str(doc.get("summary", ""))) > MAX_SUMMARY:
+    if len(doc["summary"]) > MAX_SUMMARY:
         raise ValueError("summary is too long")
-    metrics = doc.get("metrics") or []
+    metrics = doc.get("metrics")
+    if not isinstance(metrics, (list, tuple)):
+        raise ValueError("metrics must be a list")
     if len(metrics) > MAX_METRICS:
         raise ValueError(f"more than {MAX_METRICS} metrics")
     names: set[str] = set()
     for metric in metrics:
+        if not isinstance(metric, Mapping):
+            raise ValueError("every metric must be an object")
         name = str(metric.get("name", ""))
         if not _NAME.fullmatch(name) or name in names:
             raise ValueError(f"bad or duplicate metric name: {name!r}")
@@ -399,11 +423,17 @@ def validate(doc: Mapping) -> None:
             raise ValueError(f"{name}: scale must be an integer from 1 to 1e9")
         if not _is_int(metric.get("sample_size")) or not 0 <= metric["sample_size"] < MAX_INT:
             raise ValueError(f"{name}: sample_size must be an integer >= 0")
-        points = metric.get("points") or []
+        if metric.get("downsampled") not in ("yes", "no"):
+            raise ValueError(f"{name}: downsampled must be yes or no")
+        points = metric.get("points")
+        if not isinstance(points, (list, tuple)):
+            raise ValueError(f"{name}: points must be a list")
         if len(points) > MAX_POINTS:
             raise ValueError(f"{name}: more than {MAX_POINTS} points")
         last_step = None
         for point in points:
+            if not isinstance(point, Mapping):
+                raise ValueError(f"{name}: every point must be an object")
             if not all(_is_int(point.get(f)) for f in ("t", "step", "value")):
                 raise ValueError(f"{name}: points need integer t, step and value")
             if any(abs(point[f]) >= MAX_INT for f in ("t", "step", "value")):
@@ -423,6 +453,13 @@ def _inside_git_checkout(path: Path) -> bool:
     return False
 
 
+def target_path(out_dir: Path | str, run_id: str) -> Path:
+    """The file `write` would create for `run_id` in `out_dir` (nothing is created)."""
+    if not _RUN_ID.fullmatch(run_id):
+        raise ValueError("bad run_id")
+    return Path(out_dir).expanduser().resolve() / f"{MODULE_ID}.{run_id}.metrics.json"
+
+
 def write(out_dir: Path | str, doc: Mapping) -> Path:
     """Write `harness2.<run_id>.metrics.json` atomically; never overwrite, never inside git.
 
@@ -435,7 +472,7 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
     if not directory.parent.is_dir():
         raise ValueError(f"parent folder of the metrics directory does not exist: {directory.parent.name}")
     directory.mkdir(exist_ok=True)
-    target = directory / f"{MODULE_ID}.{doc['run_id']}.metrics.json"
+    target = target_path(directory, doc["run_id"])
     text = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
     data = text.encode("utf-8")
     if len(data) > MAX_BYTES:

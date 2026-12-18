@@ -304,3 +304,54 @@ def test_write_refuses_a_bare_repository(tmp_path):
     (bare / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     with pytest.raises(ValueError, match="git"):
         M.write(bare / "out", _doc())
+
+
+# ---- second review round -------------------------------------------------------------------
+def test_identifiers_do_not_look_like_emails_hosts_or_paths():
+    for bad in ("a@b.com", "name@host.local", "Users/me/secret", "home/me", "a/b/c", "/etc/passwd", "x@"):
+        with pytest.raises(ValueError):
+            _doc(models={"judge": bad})
+    for good in ("qwen3.8-27b", "org/model-name", "lmstudio-community/qwen3.6-35b-a3b-mlx", "model@q4_k_m"):
+        assert _doc(models={"judge": good})["conditions"]["judge_model"] == good
+
+
+def test_domain_label_never_keeps_an_at_sign_or_a_path():
+    assert "@" not in _doc(domains=["a@b.com"])["conditions"]["domain"]
+    assert "/" not in _doc(domains=["Finance / Ops"])["conditions"]["domain"]
+
+
+def test_validate_checks_what_the_first_round_missed():
+    def broken(edit, exc=ValueError):
+        doc = _doc()
+        edit(doc)
+        with pytest.raises(exc):
+            M.validate(doc)
+
+    broken(lambda d: d["conditions"].update({"a\nb": 1}))
+    broken(lambda d: d["metrics"][0].update(downsampled="maybe"))
+    broken(lambda d: d["metrics"][0].pop("points"))
+    broken(lambda d: d.update(updated_at=d["created_at"] - 1))
+    broken(lambda d: d.update(summary=5))
+    broken(lambda d: d.pop("module_version"))
+    broken(lambda d: d["metrics"][0].update(unit="ms‮"))
+    broken(lambda d: d["metrics"][0].update(method_id="a‏b"))
+    broken(lambda d: d.update(conditions=["not", "a", "dict"]))
+    broken(lambda d: d.update(metrics=["not a dict"]))
+
+
+def test_a_non_finite_cost_is_refused_cleanly():
+    bad = [{"task_id": "t", "R": 1, "P": 1, "usd": float("inf")}]
+    with pytest.raises(ValueError, match="finite"):
+        _doc(ledgers=bad)
+    with pytest.raises(ValueError, match="finite"):
+        _doc(ledgers=[{"task_id": "t", "usd": float("nan")}])
+
+
+def test_wall_time_with_mixed_date_types_is_left_out_not_a_crash():
+    sweep = {"started_at": "2026-12-19T01:00:00", "finished_at": "2026-12-19T01:00:02+00:00"}
+    assert "wall_ms" not in _by_name(_doc(sweep=sweep))
+
+
+def test_target_name_is_the_file_write_would_create(tmp_path):
+    doc = _doc()
+    assert M.target_path(tmp_path, doc["run_id"]) == M.write(tmp_path, doc)
