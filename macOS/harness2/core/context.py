@@ -41,7 +41,8 @@ def _check_dest(dest: Path | str) -> Path:
     """Refuse destinations whose cleanup (`rmtree`) could escape the intended tree.
 
     Ported from the Windows port's D-12 fix: an empty or "." destination, one ending in "..",
-    a symlink, or a filesystem root must never be deleted. (Windows junctions are handled in the Windows
+    a symlink, a filesystem root, or the working directory or any directory above it must
+    never be deleted. (Windows junctions are handled in the Windows
     port; they do not exist on macOS.)
     """
     raw = str(dest)
@@ -55,6 +56,13 @@ def _check_dest(dest: Path | str) -> Path:
         raise ValueError(f"unsafe context destination: {dest!r}")
     resolved = path.resolve()
     if resolved == Path(resolved.anchor):
+        raise ValueError(f"unsafe context destination: {dest!r}")
+    # The working directory and its ancestors hold the project the process runs in.
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    if cwd is not None and (resolved == cwd or resolved in cwd.parents):
         raise ValueError(f"unsafe context destination: {dest!r}")
     return path
 

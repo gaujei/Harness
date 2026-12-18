@@ -176,6 +176,31 @@ def test_build_rejects_parent_reference_dest(tmp_path, monkeypatch):
     assert keep.read_text(encoding="utf-8") == "keep"
 
 
+def test_build_rejects_cwd_and_its_ancestors(tmp_path, monkeypatch):
+    # The working directory and every directory above it must never be rebuilt: deleting
+    # them removes the project the process is running in.
+    work = tmp_path / "work"
+    inner = work / "inner"
+    inner.mkdir(parents=True)
+    keep = work / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    monkeypatch.chdir(inner)
+    _guard_rmtree(monkeypatch)
+    for dest in (inner, str(inner), work, str(work), tmp_path, Path(tmp_path.anchor)):
+        with pytest.raises(ValueError, match="unsafe context destination"):
+            context.build(dest, None, "t1")
+    assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_check_dest_accepts_children_and_siblings_of_cwd(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    inner = work / "inner"
+    inner.mkdir(parents=True)
+    monkeypatch.chdir(inner)
+    for dest in (inner / "evidence", work / "sibling", tmp_path / "other"):
+        assert context._check_dest(dest) == dest
+
+
 def test_build_rejects_symlink_dest(tmp_path, monkeypatch):
     target = tmp_path / "target"
     target.mkdir()
