@@ -52,8 +52,37 @@ _NAME = re.compile(r"[a-z0-9_]{1,64}")
 # An identifier: one name, or `org/name`, with an optional quantisation tail `@q4_k_m`. No
 # second slash, no `@host.tld`, no leading slash, so it cannot hold an e-mail or a path.
 _PART = r"[A-Za-z0-9][A-Za-z0-9._:+-]*"
-_IDENT = re.compile(rf"{_PART}(/{_PART})?(@[A-Za-z0-9_]+)?")
+# The quantisation tail looks like `q4_k_m`, `iq3`, `f16`, `bf16`: letters then a digit.
+_IDENT = re.compile(rf"{_PART}(/{_PART})?(@[A-Za-z]{{1,3}}[0-9][A-Za-z0-9_]{{0,12}})?")
 _PATHISH = {"users", "home", "volumes", "private", "var", "tmp", "etc", "opt", "usr", "root"}
+
+# Shapes that must never reach a metrics file, whatever field they are in. A model code cannot
+# be told apart from every host name by form alone; this refuses the evident shapes only.
+_PRIVATE_PATTERNS = (
+    re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"),  # IPv4 address
+    # e-mail, `user@host`; a quantisation tail such as `model@q4_k_m` is the one thing allowed
+    re.compile(r"[^\s@]+@(?![A-Za-z]{1,3}[0-9][A-Za-z0-9_]{0,12}(?:\s|$))[^\s@]+"),
+    re.compile(r"(?i)(?:^|[\s=:/])[a-z]:[\\/]"),  # drive path `C:/x`, `D:\x`
+    re.compile(r"(?:^|[\s=:])(?:/|~|\.\.?/)[^\s]"),  # absolute or home path
+    re.compile(r"(?i)\b(?:users|home|volumes|private|var|etc|opt|usr|tmp)/[^\s]"),  # path of a folder
+    re.compile(r"\\\\|[A-Za-z0-9]\\[A-Za-z0-9]"),  # back-slash path
+    re.compile(r"(?i)(?:^|[^a-z0-9])localhost(?:$|[^a-z0-9])"),
+    re.compile(r"(?i)\.(?:local|lan|internal|home|corp|intranet|com|net|org|io|dev|cloud)(?:$|[^a-z0-9])"),
+    re.compile(r"(?i)\.(?:json|txt|py|md|log|ya?ml|toml|sh|env|pem|key)$"),
+    re.compile(r"(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,}"),
+    re.compile(r"AKIA[0-9A-Z]{12,}|xox[a-z]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"[A-Za-z0-9+/_=-]{40,}"),  # a long unbroken secret-looking run
+    re.compile(r"-----BEGIN"),
+)
+
+
+def _private_shape(text: str) -> bool:
+    return any(p.search(text) for p in _PRIVATE_PATTERNS)
+
+
+def _check_private(value: str, where: str) -> None:
+    if _private_shape(value):
+        raise ValueError(f"{where}: looks like private data (address, path, key or host name)")
 MAX_POINTS = 2000
 MAX_INT = 2**53
 _DIRECTIONS = ("higher_better", "lower_better", "none")
@@ -78,6 +107,7 @@ def _text(value: object, field: str) -> str:
         raise ValueError(f"{field}: longer than {MAX_TEXT} characters")
     if not _IDENT.fullmatch(s) or ".." in s or s.split("/", 1)[0].lower() in _PATHISH:
         raise ValueError(f"{field}: not an identifier (a name, `org/name`, or `name@quant`)")
+    _check_private(s, field)
     return s
 
 
@@ -88,8 +118,8 @@ def _domain(domains: Sequence[str]) -> str:
         return "unknown"
     if len(names) > 1:
         return "multi"
-    label = re.sub(r"[^A-Za-z0-9._:+-]+", "_", names[0]).strip("_")
-    if not label or len(label) > MAX_TEXT:
+    label = re.sub(r"[^A-Za-z0-9._+-]+", "_", names[0]).strip("_")
+    if not label or len(label) > MAX_TEXT or _private_shape(names[0]) or _private_shape(label):
         return "d-" + hashlib.sha256(names[0].encode("utf-8")).hexdigest()[:16]
     return label
 
@@ -401,6 +431,14 @@ def validate(doc: Mapping) -> None:
                 raise ValueError(f"{section}.{key}: longer than {MAX_TEXT} characters")
     if len(doc["summary"]) > MAX_SUMMARY:
         raise ValueError("summary is too long")
+    if any(ch in doc["summary"] for ch in "@/\\") or _private_shape(doc["summary"]):
+        raise ValueError("summary: looks like private data (address, path, key or host name)")
+    _check_private(doc["module_version"], "module_version")
+    for section in ("parameter_set", "conditions"):
+        for key, value in doc[section].items():
+            _check_private(str(key), f"{section} key")
+            if isinstance(value, str):
+                _check_private(value, f"{section}.{key}")
     metrics = doc.get("metrics")
     if not isinstance(metrics, (list, tuple)):
         raise ValueError("metrics must be a list")
@@ -417,6 +455,7 @@ def validate(doc: Mapping) -> None:
         for field in ("unit", "method_id"):
             if not isinstance(metric.get(field), str) or not 1 <= len(metric[field]) <= MAX_TEXT:
                 raise ValueError(f"{name}: {field} must be 1 to {MAX_TEXT} characters")
+            _check_private(metric[field], f"{name}.{field}")
         if metric.get("direction") not in _DIRECTIONS or metric.get("source") not in _SOURCES:
             raise ValueError(f"{name}: bad direction or source")
         if not _is_int(metric.get("scale")) or not 1 <= metric["scale"] <= 10**9:

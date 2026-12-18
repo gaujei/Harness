@@ -355,3 +355,62 @@ def test_wall_time_with_mixed_date_types_is_left_out_not_a_crash():
 def test_target_name_is_the_file_write_would_create(tmp_path):
     doc = _doc()
     assert M.target_path(tmp_path, doc["run_id"]) == M.write(tmp_path, doc)
+
+
+# ---- privacy: shapes that must never reach a metrics file ----------------------------------
+PRIVATE_SHAPES = [
+    "host.example.com", "my-mac.local", "localhost", "printer.lan", "db.internal",
+    "1.2.3.4", "192.168.0.10", "user@host", "abc@localhost", "a@b.com",
+    "sk-abcdefghijklmnop1234567890", "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "glpat-abcdefghijklmnopqrst", "AKIAABCDEFGHIJKLMNOP", "xoxb-1234567890-abcdef",
+    "abcdEFGH1234abcdEFGH1234abcdEFGH1234abcdEFGH1234",
+    "C:/Users", "c:/x", "D:\\data", "Users/me/secret", "/etc/passwd", "~/x", "file.json", "notes.txt",
+]
+FINE_IDENTIFIERS = ["qwen3.8-27b", "org/model-name", "model@q4_k_m", "llama-3.1-8b-instruct", "gpt-oss-20b", "unknown"]
+
+
+def test_private_shapes_are_refused_as_model_codes():
+    for bad in PRIVATE_SHAPES:
+        with pytest.raises(ValueError):
+            _doc(models={"judge": bad})
+    for good in FINE_IDENTIFIERS:
+        assert _doc(models={"judge": good})["conditions"]["judge_model"] == good
+
+
+def test_private_shapes_never_become_a_domain_label():
+    for bad in PRIVATE_SHAPES:
+        label = _doc(domains=[bad])["conditions"]["domain"]
+        assert label.startswith("d-") or label in {"unknown", "multi"}, (bad, label)
+        for shape in ("@", "/", "\\", ":", "~"):
+            assert shape not in label
+
+
+def test_validate_refuses_private_text_in_every_free_field():
+    def broken(edit):
+        doc = _doc()
+        edit(doc)
+        with pytest.raises(ValueError, match="private"):
+            M.validate(doc)
+
+    broken(lambda d: d["conditions"].update(extra="/Users/bob/secret"))
+    broken(lambda d: d["conditions"].update(extra="bob@corp.com"))
+    broken(lambda d: d["parameter_set"].update(extra="C:/Users/bob"))
+    broken(lambda d: d["parameter_set"].update(extra="10.0.0.7"))
+    broken(lambda d: d.update(module_version="host.local"))
+    broken(lambda d: d.update(summary="mail bob@corp.com"))
+    broken(lambda d: d.update(summary="in /Users/bob/x"))
+    broken(lambda d: d.update(summary="in C:\\Users\\bob"))
+    broken(lambda d: d["metrics"][0].update(unit="sk-abcdefghijklmnop1234567890"))
+
+
+def test_write_checks_privacy_too(tmp_path):
+    doc = _doc()
+    doc["conditions"]["extra"] = "bob@corp.com"
+    with pytest.raises(ValueError, match="private"):
+        M.write(tmp_path, doc)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_documents_build_makes_pass_the_privacy_check():
+    M.validate(_doc())
+    M.validate(_doc(seed=7, pool_policy="shared", base_harness_fp="a" * 32))
