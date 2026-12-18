@@ -139,7 +139,36 @@ def build(
     because their failure is itself evidence.
     """
     dest = _check_dest(dest)
+    try:
+        return _build(
+            dest,
+            adapter,
+            task_id,
+            rollouts,
+            harness_dir=harness_dir,
+            library_dir=library_dir,
+            pool=pool,
+            decisions=decisions,
+            obs_trunc=obs_trunc,
+        )
+    except Exception:
+        # A failed build must not leave a half-written tree: it could hold the refused file.
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
 
+
+def _build(
+    dest: Path,
+    adapter: BenchmarkAdapter,
+    task_id: str,
+    rollouts: Sequence[RunView] = (),
+    *,
+    harness_dir: Path | None = None,
+    library_dir: Path | None = None,
+    pool: Sequence[tuple[str, Path, RunView | None]] = (),
+    decisions: Mapping[str, str] | None = None,
+    obs_trunc: int | None = None,
+) -> ContextTree:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)

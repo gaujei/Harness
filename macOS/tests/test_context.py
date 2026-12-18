@@ -190,3 +190,46 @@ def test_check_dest_accepts_ordinary_destinations(tmp_path):
     assert context._check_dest(existing) == existing
     assert context._check_dest(str(tmp_path / "not-yet-created")) == tmp_path / "not-yet-created"
     assert context._check_dest(tmp_path / "a" / ".." / "b") == tmp_path / "a" / ".." / "b"
+
+
+# Failure cleanup (ported from the Windows port's D-6 fix): a build that raises must not leave
+# a half-written tree behind, because a leftover could hold the very file that was refused.
+class _MinimalAdapter:
+    """Just enough adapter for `build` with no rollouts, pool or library."""
+
+    def __init__(self, spec, prompt_error=None):
+        self.spec = spec
+        self._prompt_error = prompt_error
+
+    def task_prompt(self, task_id):
+        if self._prompt_error is not None:
+            raise self._prompt_error
+        return f"prompt for {task_id}"
+
+
+def test_build_failure_leaves_no_refused_file(tmp_path, make_bench_spec):
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    (harness / "SKILL.md").write_text(f"# skill\nread {context.GRADER_VERDICT_MARKERS[0]}", encoding="utf-8")
+    dest = tmp_path / "dest"
+    with pytest.raises(ValueError):
+        context.build(dest, _MinimalAdapter(make_bench_spec()), "t1", harness_dir=harness)
+    assert not (dest / "harness" / "SKILL.md").exists()
+
+
+def test_build_failure_removes_dest_on_other_error(tmp_path, make_bench_spec):
+    adapter = _MinimalAdapter(make_bench_spec(), prompt_error=RuntimeError("forced build failure"))
+    dest = tmp_path / "dest"
+    with pytest.raises(RuntimeError, match="forced build failure"):
+        context.build(dest, adapter, "t1")
+    assert not dest.exists()
+
+
+def test_build_success_keeps_dest_and_clears_stale(tmp_path, make_bench_spec):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "stale.txt").write_text("stale", encoding="utf-8")
+    tree = context.build(dest, _MinimalAdapter(make_bench_spec()), "t1")
+    assert tree.root == dest
+    assert (dest / "task.md").read_text(encoding="utf-8") == "prompt for t1"
+    assert not (dest / "stale.txt").exists()
