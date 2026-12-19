@@ -423,3 +423,32 @@ def test_fractional_weighted_scores_still_export(judged, tmp_path, passed, total
     _rewrite_judged(judged, lambda row: row.update(n_passed=passed, n_criteria=total))
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "j1")) == 0
     assert (tmp_path / "metrics").exists()
+
+
+def test_a_failed_second_write_names_the_file_already_written(judged, tmp_path, capsys, monkeypatch):
+    real, calls = metrics_cli.metrics_export.write, []
+
+    def flaky(out_dir, doc):
+        calls.append(doc["run_id"])
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(out_dir, doc)
+
+    monkeypatch.setattr(metrics_cli.metrics_export, "write", flaky)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "p1")) == 1
+    out = capsys.readouterr()
+    written = list((tmp_path / "metrics").glob("*.json"))
+    assert len(written) == 1
+    assert "OSError: disk full" in out.err
+    assert "already written" in out.err and written[0].name in out.err
+    assert "not written:" not in out.err
+
+
+def test_a_failed_first_write_still_says_not_written(judged, tmp_path, capsys, monkeypatch):
+    def broken(out_dir, doc):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(metrics_cli.metrics_export, "write", broken)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "p2")) == 1
+    err = capsys.readouterr().err
+    assert "not written: OSError: disk full" in err and "already written" not in err
