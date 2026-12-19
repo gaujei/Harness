@@ -192,3 +192,47 @@ def test_the_baseline_follows_the_mode_suffix(judged, tmp_path):
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t2", "--baseline-run-id", "t1")) == 0
     assert _load(tmp_path, "harness2.t2-agg.metrics.json")["baseline_run_id"] == "t1-agg"
     assert _load(tmp_path, "harness2.t2-seq.metrics.json")["baseline_run_id"] == "t1-seq"
+
+
+def _solo_args(judged, tmp_path, run_id):
+    return ["--bench", "demo", "--k", "2", "--modes", "parallel", "--output", str(judged),
+            "--metrics-dir", str(tmp_path / "metrics"), "--run-id", run_id]
+
+
+def _names(tmp_path, name):
+    return {x["name"] for x in _load(tmp_path, name)["metrics"]}
+
+
+def test_a_sweep_file_that_names_exactly_the_one_mode_is_used(judged, tmp_path):
+    path = judged / "sweep.json"
+    sweep = json.loads(path.read_text(encoding="utf-8"))
+    sweep["modes"] = ["agg"]
+    path.write_text(json.dumps(sweep), encoding="utf-8")
+    assert metrics_cli.main(_solo_args(judged, tmp_path, "yes")) == 0
+    assert "wall_ms" in _names(tmp_path, "harness2.yes.metrics.json")
+
+
+@pytest.mark.parametrize("modes_value", ["missing", [], None, "agg", 7, ["seq"], ["agg", "seq"]])
+def test_a_sweep_file_without_a_matching_mode_list_is_not_used(judged, tmp_path, modes_value):
+    path = judged / "sweep.json"
+    sweep = json.loads(path.read_text(encoding="utf-8"))
+    if modes_value == "missing":
+        sweep.pop("modes", None)
+    else:
+        sweep["modes"] = modes_value
+    path.write_text(json.dumps(sweep), encoding="utf-8")
+    assert metrics_cli.main(_solo_args(judged, tmp_path, "no")) == 0
+    assert "wall_ms" not in _names(tmp_path, "harness2.no.metrics.json")
+
+
+@pytest.mark.parametrize("modes_value", ["missing", []])
+def test_two_modes_never_use_a_sweep_file_even_without_a_mode_list(judged, tmp_path, modes_value):
+    path = judged / "sweep.json"
+    sweep = json.loads(path.read_text(encoding="utf-8"))
+    if modes_value == "missing":
+        sweep.pop("modes", None)
+    else:
+        sweep["modes"] = modes_value
+    path.write_text(json.dumps(sweep), encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "two")) == 0
+    assert "wall_ms" not in _names(tmp_path, "harness2.two-agg.metrics.json")
