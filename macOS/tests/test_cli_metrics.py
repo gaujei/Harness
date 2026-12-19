@@ -272,7 +272,8 @@ def _first_summary(judged):
 def test_judged_rows_of_an_odd_shape_stop_with_a_message(judged, tmp_path, capsys, text):
     (judged / "runs" / "demo-oc-agg2" / "judged.json").write_text(text, encoding="utf-8")
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "o1")) == 1
-    assert capsys.readouterr().err.strip()
+    err = capsys.readouterr().err
+    assert err.startswith(("not written: ValueError:", "no judged rows for mode(s):")), err
     assert not (tmp_path / "metrics").exists()
 
 
@@ -296,3 +297,61 @@ def test_a_program_error_is_not_swallowed_as_bad_input(judged, tmp_path, monkeyp
     monkeypatch.setattr(metrics_cli, "_read_summaries", broken)
     with pytest.raises(KeyError):
         metrics_cli.main(_args(judged, tmp_path, "--run-id", "o3"))
+
+
+def _rewrite_judged(judged, edit):
+    path = judged / "runs" / "demo-oc-agg2" / "judged.json"
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    for row in rows:
+        edit(row)
+    path.write_text(json.dumps(rows), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("n_criteria", "5"), ("n_passed", [1]), ("n_passed", float("inf")), ("n_passed", -1),
+     ("n_passed", True), ("n_criteria", 1e400), ("task_id", None), ("task_id", 7), ("task_id", [1]),
+     ("mode_label", None), ("label", 3), ("run_id", None), ("k", "2"), ("k", True), ("k", None)],
+)
+def test_judged_rows_with_wrong_value_types_stop_with_a_message(judged, tmp_path, capsys, field, value):
+    if field == "mode_label":
+        field = "label"
+    _rewrite_judged(judged, lambda row: row.__setitem__(field, value))
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t9")) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("not written: ValueError:"), err
+    assert not (tmp_path / "metrics").exists()
+
+
+def _set_ledger(judged, key, value):
+    for path in judged.glob("**/summary.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        for record in summary["modes"].values():
+            if isinstance(record.get("ledger"), dict):
+                record["ledger"][key] = value
+        path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [("usd", [1]), ("usd", 1e303), ("usd", 1e308), ("usd", "x"), ("usd", True), ("usd", -1),
+     ("usd", float("nan")), ("R", [1]), ("R", 1e400), ("R", "3"), ("R", -2), ("P", [1]), ("P", 2.5)],
+)
+def test_ledger_values_of_the_wrong_kind_stop_with_a_message(judged, tmp_path, capsys, key, value):
+    _set_ledger(judged, key, value)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t8")) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("not written: ValueError:"), err
+    assert not (tmp_path / "metrics").exists()
+
+
+def test_two_large_but_allowed_amounts_still_export(judged, tmp_path):
+    _set_ledger(judged, "usd", 3.9e9)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t7")) == 0
+
+
+def test_very_deep_nesting_stops_with_a_message(judged, tmp_path, capsys):
+    deep = "[" * 100000 + "]" * 100000
+    (judged / "runs" / "demo-oc-agg2" / "judged.json").write_text(deep, encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t6")) == 1
+    assert "not written: ValueError:" in capsys.readouterr().err

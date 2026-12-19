@@ -38,21 +38,53 @@ from . import _common as C
 from . import judge as judge_cli
 
 _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
+_NEEDED = {f.name for f in fields(judge_core.Scored) if f.default is MISSING and f.default_factory is MISSING}
 
 
 def _load(path: Path, kind: type):
     """Read a JSON file whose top level must be a `kind`; any other shape is bad input."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError:
+        raise ValueError(f"{path.name} is nested too deeply") from None
     if not isinstance(data, kind):
         raise ValueError(f"{path.name} is not a JSON {kind.__name__}")
     return data
 
 
+_MAX_USD = 4e9  # two such amounts still add up to well under the 2**53 micro-dollar ceiling
+_MAX_COUNT = 2**31
+
+
 def _number(value: object, what: str) -> float:
-    try:
-        return float(value or 0.0)
-    except (TypeError, ValueError):
-        raise ValueError(f"{what} is not a number") from None
+    """A money amount: a real finite number between 0 and a sane ceiling (missing means 0)."""
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{what} is not a number")
+    if not 0 <= value <= _MAX_USD:  # also false for nan
+        raise ValueError(f"{what} is outside 0..{_MAX_USD:g}")
+    return float(value)
+
+
+def _whole(value: object, what: str, *, optional: bool = False) -> int | None:
+    """A whole count from 0 up to a sane ceiling; None only where the file may leave it out."""
+    if value is None:
+        return None if optional else 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, float) and value.is_integer() and not optional:
+            value = int(value)
+        else:
+            raise ValueError(f"{what} is not a whole number")
+    if not 0 <= value <= _MAX_COUNT:
+        raise ValueError(f"{what} is outside 0..{_MAX_COUNT}")
+    return int(value)
+
+
+def _text(value: object, what: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{what} is not text")
+    return value
 
 
 def _object(value: object, what: str) -> dict:
@@ -83,7 +115,10 @@ def _read_summaries(ns_dir: Path, mode: str) -> tuple[list[dict], int, list[str]
             ledgers.append(
                 {
                     **record["ledger"],
-                    "task_id": record["ledger"].get("task_id") or summary.get("task_id") or path.parent.name,
+                    "task_id": str(record["ledger"].get("task_id") or summary.get("task_id") or path.parent.name),
+                    "usd": _number(record["ledger"].get("usd"), "ledger usd"),
+                    "R": _whole(record["ledger"].get("R"), "ledger R"),
+                    "P": _whole(record["ledger"].get("P"), "ledger P"),
                     "selection_usd": _number(chosen.get("usd"), "selection usd"),
                 }
             )
@@ -165,9 +200,16 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
     if not all(isinstance(r, dict) for r in rows):
         raise ValueError(f"{judged.name} holds rows that are not JSON objects")
     wanted = [r for r in rows if r.get("mode") in modes]
-    needed = {f.name for f in fields(judge_core.Scored) if f.default is MISSING and f.default_factory is MISSING}
-    if any(not needed <= r.keys() for r in wanted):
-        raise ValueError(f"{judged.name} holds rows without all of: {', '.join(sorted(needed))}")
+    if any(not _NEEDED <= r.keys() for r in wanted):
+        raise ValueError(f"{judged.name} holds rows without all of: {', '.join(sorted(_NEEDED))}")
+    for r in wanted:
+        for name in ("task_id", "mode", "label", "run_id"):
+            _text(r[name], f"row {name}")
+        if r["k"] is None or isinstance(r["k"], bool):
+            raise ValueError("row k is not a whole number")
+        _whole(r["k"], "row k")
+        r["n_passed"] = _whole(r.get("n_passed"), "row n_passed", optional=True)
+        r["n_criteria"] = _whole(r.get("n_criteria"), "row n_criteria", optional=True)
     all_rows = [judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r}) for r in wanted]
     missing = [m for m in modes if not any(r.mode == m for r in all_rows)]
     if missing:
