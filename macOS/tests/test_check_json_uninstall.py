@@ -45,11 +45,79 @@ def test_the_sandbox_is_never_reported_as_absent(tmp_path):
     assert deps.report_json([check])["checks"][0]["state"] == "failed"
 
 
-def test_missing_opencode_and_server_are_absent(tmp_path):
-    missing = deps.check_opencode(str(tmp_path / "no-such-opencode"))
-    assert deps.report_json([missing])["checks"][0]["state"] == "absent"
-    down = deps.check_lm_studio("http://127.0.0.1:9/v1")
-    assert deps.report_json([down])["checks"][0]["state"] == "absent"
+def test_a_default_opencode_that_is_missing_is_absent_but_a_chosen_one_is_failed(tmp_path, monkeypatch):
+    import harness2.config as config
+
+    monkeypatch.delenv("HARNESS2_OPENCODE_BIN", raising=False)
+    monkeypatch.setattr(config, "OPENCODE_BIN", "no-such-opencode-xyz")
+    assert deps.check_opencode().state == "absent"
+    assert deps.check_opencode(str(tmp_path / "chosen")).state == "failed"
+    monkeypatch.setenv("HARNESS2_OPENCODE_BIN", str(tmp_path / "chosen"))
+    assert deps.check_opencode().state == "failed"
+
+
+def test_no_lm_studio_server_is_absent(monkeypatch):
+    monkeypatch.setattr(deps.lmstudio, "model_states", lambda base, **k: None)
+    assert deps.check_lm_studio("http://127.0.0.1:9/v1").state == "absent"
+
+
+def test_a_wrong_model_id_on_a_running_server_is_failed_not_absent(monkeypatch):
+    monkeypatch.setattr(deps.lmstudio, "list_model_ids", lambda base=None, **k: ["real-model"])
+    check = deps.check_model("typo-model", "http://127.0.0.1:1/v1")
+    assert check.state == "failed"
+
+
+def test_a_model_check_with_no_server_is_absent(monkeypatch):
+    monkeypatch.setattr(deps.lmstudio, "list_model_ids", lambda base=None, **k: [])
+    monkeypatch.setattr(deps.lmstudio, "model_states", lambda base, **k: None)
+    assert deps.check_model("any-model", "http://127.0.0.1:1/v1").state == "absent"
+
+
+def test_a_server_with_no_models_and_a_wanted_one_is_failed(monkeypatch):
+    monkeypatch.setattr(deps.lmstudio, "list_model_ids", lambda base=None, **k: [])
+    monkeypatch.setattr(deps.lmstudio, "model_states", lambda base, **k: {})
+    assert deps.check_model("any-model", "http://127.0.0.1:1/v1").state == "failed"
+
+
+# ---- scrubbing -----------------------------------------------------------------------------
+@pytest.fixture
+def home_ab(monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/Users/ab")))
+
+
+def test_scrub_replaces_only_the_home_folder(home_ab):
+    assert deps.scrub_home("/Users/ab/x and /Users/ab") == "~/x and ~"
+    assert deps.scrub_home("cwd=/Users/ab;") == "cwd=~;"
+
+
+def test_scrub_leaves_other_users_alone(home_ab):
+    assert deps.scrub_home("/Users/abc/x") == "/Users/abc/x"
+    assert deps.scrub_home("/Users/ab.old/x") == "/Users/ab.old/x"
+    assert deps.scrub_home("/Users/ab-2/x") == "/Users/ab-2/x"
+
+
+def test_scrub_handles_case_and_private_prefix(home_ab):
+    assert deps.scrub_home("/users/ab/y") == "~/y"
+    assert deps.scrub_home("/private/Users/ab/z") == "~/z"
+
+
+def test_scrub_does_nothing_when_home_is_the_root(monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/")))
+    assert deps.scrub_home("/usr/bin/x") == "/usr/bin/x"
+
+
+# ---- connection addresses -------------------------------------------------------------------
+def test_address_shows_local_hosts_and_hides_credentials_and_remote_hosts():
+    assert deps.safe_url("http://127.0.0.1:1234/v1") == "http://127.0.0.1:1234/v1"
+    assert deps.safe_url("http://user:tok@127.0.0.1:1234/v1?x=1") == "http://127.0.0.1:1234/v1"
+    assert deps.safe_url("https://secret-host.example:8443/v1") == "https://<remote host>:8443/v1"
+    assert deps.safe_url("not a url") == "<unreadable address>"
+
+
+def test_lm_studio_detail_never_carries_credentials(monkeypatch):
+    monkeypatch.setattr(deps.lmstudio, "model_states", lambda base, **k: None)
+    check = deps.check_lm_studio("http://bob:hunter2@lmbox.local:1234/v1")
+    assert "hunter2" not in check.detail and "bob" not in check.detail and "lmbox" not in check.detail
 
 
 def test_json_has_the_documented_shape():
@@ -148,3 +216,58 @@ def test_absent_folders_are_reported_as_absent(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(uninstall_cli.tempfile, "gettempdir", lambda: str(tmp_path / "notmp"))
     assert uninstall_cli.main(["--list"]) == 0
     assert "absent" in capsys.readouterr().out
+
+
+def test_unreadable_subfolders_mark_the_size_as_incomplete(fake_home, capsys):
+    locked = fake_home / ".local" / "share" / "harness2" / "runs" / "locked"
+    locked.mkdir()
+    (locked / "f").write_text("data", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        uninstall_cli.main(["--list"])
+    finally:
+        locked.chmod(0o700)
+    assert "bytes (incomplete)" in capsys.readouterr().out
+
+
+def test_hard_links_are_counted_once(fake_home, capsys):
+    runs = fake_home / ".local" / "share" / "harness2" / "runs"
+    os.link(runs / "a.json", runs / "b.json")
+    uninstall_cli.main(["--list"])
+    assert "5 bytes" in capsys.readouterr().out
+
+
+def test_the_entry_budget_is_shared_by_all_folders(fake_home, monkeypatch, capsys):
+    monkeypatch.setattr(uninstall_cli, "_MAX_ENTRIES", 2)
+    scratch = Path(uninstall_cli.tempfile.gettempdir())
+    for n in range(3):
+        d = scratch / f"adapt-oc-{n}"
+        d.mkdir()
+        (d / "f").write_text("x", encoding="utf-8")
+    uninstall_cli.main(["--list"])
+    assert "(incomplete)" in capsys.readouterr().out
+
+
+def test_folders_of_other_owners_are_not_listed(fake_home, monkeypatch, capsys):
+    monkeypatch.setattr(uninstall_cli.os, "getuid", lambda: os.stat(uninstall_cli.tempfile.gettempdir()).st_uid + 1)
+    uninstall_cli.main(["--list"])
+    assert "harness2-harvest-*" not in capsys.readouterr().out
+
+
+def test_an_unreadable_temporary_folder_does_not_crash(fake_home, monkeypatch, capsys):
+    monkeypatch.setattr(uninstall_cli.tempfile, "gettempdir", lambda: str(fake_home / "no-such"))
+    assert uninstall_cli.main(["--list"]) == 0
+
+
+def test_uninstall_is_reachable_through_the_main_command(fake_home, capsys):
+    from harness2 import cli
+
+    assert cli.main(["uninstall", "--list"]) == 0
+    assert "nothing was deleted" in capsys.readouterr().out
+    assert cli.main(["uninstall"]) == 2
+
+
+def test_the_home_is_scrubbed_in_uninstall_lines_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/Users/ab")))
+    assert uninstall_cli._show(Path("/Users/abc/x")) == "/Users/abc/x"
+    assert uninstall_cli._show(Path("/Users/ab/x")) == "~/x"

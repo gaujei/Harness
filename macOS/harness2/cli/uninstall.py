@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
+
+from ..platform import deps
 
 # Folder-name prefixes this package creates in the system temporary folder.
 TEMP_PREFIXES = (
@@ -40,28 +43,42 @@ _MAX_ENTRIES = 200_000
 
 
 def _show(path: Path) -> str:
-    home = str(Path.home())
-    text = str(path)
-    return "~" + text[len(home):] if home != "/" and text.startswith(home) else text
+    return deps.scrub_home(str(path))
 
 
-def _size(path: Path) -> tuple[int, bool]:
-    """Total bytes under `path` without following links; the flag is True when it was cut off."""
-    total, seen = 0, 0
+def _size(path: Path, budget: list[int], seen_files: set[tuple[int, int]]) -> tuple[int, bool]:
+    """Bytes under `path`, links not followed, hard links counted once.
+
+    `budget` is the number of entries still allowed for the whole run (shared by all folders);
+    the flag is True when the figure is incomplete (budget spent or something unreadable).
+    """
+    total, incomplete = 0, False
+
+    def unreadable(_error: OSError) -> None:
+        nonlocal incomplete
+        incomplete = True
+
     if path.is_symlink():
         return 0, False
-    for root, dirs, files in os.walk(path, followlinks=False):
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=unreadable):
         for name in [*dirs, *files]:
-            seen += 1
-            if seen > _MAX_ENTRIES:
+            if budget[0] <= 0:
                 return total, True
+            budget[0] -= 1
             try:
                 info = os.lstat(os.path.join(root, name))
             except OSError:
+                incomplete = True
                 continue
-            if not os.path.isdir(os.path.join(root, name)) or os.path.islink(os.path.join(root, name)):
-                total += info.st_size
-    return total, False
+            if stat.S_ISDIR(info.st_mode):
+                continue
+            if info.st_nlink > 1:
+                key = (info.st_dev, info.st_ino)
+                if key in seen_files:
+                    continue
+                seen_files.add(key)
+            total += info.st_size
+    return total, incomplete
 
 
 def places() -> list[tuple[str, Path]]:
@@ -71,6 +88,14 @@ def places() -> list[tuple[str, Path]]:
         ("scan results (default)", base / "runs"),
         ("experience library (default)", base / "library"),
     ]
+
+
+def _mine(path: Path) -> bool:
+    """Only folders of the current user: a shared temporary folder may hold other people's."""
+    try:
+        return path.lstat().st_uid == os.getuid()
+    except OSError:
+        return False
 
 
 def leftovers() -> dict[str, list[Path]]:
@@ -83,7 +108,12 @@ def leftovers() -> dict[str, list[Path]]:
     groups: dict[str, list[Path]] = {}
     for entry in entries:
         for prefix in TEMP_PREFIXES:
-            if entry.name.startswith(prefix) and entry.is_dir() and not entry.is_symlink():
+            if (
+                entry.name.startswith(prefix)
+                and entry.is_dir()
+                and not entry.is_symlink()
+                and _mine(entry)
+            ):
                 groups.setdefault(prefix, []).append(entry)
                 break
     return groups
@@ -96,21 +126,22 @@ def main(argv: list[str] | None = None) -> int:
     if not args.list:
         print("only --list is available: this command never deletes anything", file=sys.stderr)
         return 2
+    budget, seen = [_MAX_ENTRIES], set()
     for what, path in places():
         if not path.exists():
             print(f"  {_show(path)}  [{what}]  absent")
             continue
-        size, cut = _size(path)
-        print(f"  {_show(path)}  [{what}]  {size}{'+' if cut else ''} bytes")
+        size, cut = _size(path, budget, seen)
+        print(f"  {_show(path)}  [{what}]  {size} bytes{' (incomplete)' if cut else ''}")
     for prefix, folders in leftovers().items():
         total, cut = 0, False
         for folder in folders:
-            size, was_cut = _size(folder)
+            size, was_cut = _size(folder, budget, seen)
             total += size
             cut = cut or was_cut
         print(
             f"  <system temporary folder>/{prefix}*  [leftover]  "
-            f"{len(folders)} folder(s), {total}{'+' if cut else ''} bytes"
+            f"{len(folders)} folder(s), {total} bytes{' (incomplete)' if cut else ''}"
         )
     print("nothing was deleted; remove a folder yourself once you have decided to")
     return 0
