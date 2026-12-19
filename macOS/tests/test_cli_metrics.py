@@ -413,3 +413,13 @@ def test_a_total_past_the_format_limit_is_refused_and_writes_nothing(judged, tmp
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "f6")) == 1
     assert "not written: ValueError:" in capsys.readouterr().err
     assert not (tmp_path / "metrics").exists()
+
+
+@pytest.mark.parametrize(
+    "passed,total",
+    [(7.5, 10.0), (0.0, 10.0), (3.0, 4.0), (0.1 + 0.2, 0.3)],  # weighted, no output, rounding
+)
+def test_fractional_weighted_scores_still_export(judged, tmp_path, passed, total):
+    _rewrite_judged(judged, lambda row: row.update(n_passed=passed, n_criteria=total))
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "j1")) == 0
+    assert (tmp_path / "metrics").exists()

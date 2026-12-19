@@ -74,18 +74,28 @@ def _number(value: object, what: str) -> float:
     return float(value)
 
 
-def _whole(value: object, what: str, *, optional: bool = False) -> int | None:
-    """A whole count from 0 up to a sane ceiling; None only where the file may leave it out."""
+def _whole(value: object, what: str) -> int:
+    """A whole count from 0 up to a sane ceiling (missing means 0)."""
     if value is None:
-        return None if optional else 0
+        return 0
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, bool) or not isinstance(value, int):
-        if isinstance(value, float) and value.is_integer() and not optional:
-            value = int(value)
-        else:
-            raise ValueError(f"{what} is not a whole number")
+        raise ValueError(f"{what} is not a whole number")
     if not 0 <= value <= _MAX_COUNT:
         raise ValueError(f"{what} is outside 0..{_MAX_COUNT}")
-    return int(value)
+    return value
+
+
+def _score(value: object, what: str) -> int | float | None:
+    """A judge's points. Some benchmarks weigh their criteria, so fractions are real data."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{what} is not a number")
+    if not 0 <= value <= _MAX_COUNT:  # also false for nan
+        raise ValueError(f"{what} is outside 0..{_MAX_COUNT}")
+    return value
 
 
 def _text(value: object, what: str) -> str:
@@ -217,9 +227,10 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
         for name in ("chosen_is_base", "all_pass"):
             if not isinstance(r.get(name, False), bool):
                 raise ValueError(f"row {name} is not true or false")
-        r["n_passed"] = _whole(r.get("n_passed"), "row n_passed", optional=True)
-        r["n_criteria"] = _whole(r.get("n_criteria"), "row n_criteria", optional=True)
-        if r["n_passed"] is not None and r["n_criteria"] is not None and r["n_passed"] > r["n_criteria"]:
+        r["n_passed"] = _score(r.get("n_passed"), "row n_passed")
+        r["n_criteria"] = _score(r.get("n_criteria"), "row n_criteria")
+        # the tolerance lets a sum of fractional weights round just past its own maximum
+        if r["n_passed"] is not None and r["n_criteria"] is not None and r["n_passed"] > r["n_criteria"] * (1 + 1e-9):
             raise ValueError("row n_passed is larger than n_criteria")
     all_rows = [judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r}) for r in wanted]
     missing = [m for m in modes if not any(r.mode == m for r in all_rows)]
