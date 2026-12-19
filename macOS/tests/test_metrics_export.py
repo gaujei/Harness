@@ -411,6 +411,13 @@ def test_write_checks_privacy_too(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_wall_ms_is_one_sample_for_the_whole_sweep():
+    # ROWS holds three tasks; wall_ms is one elapsed time for the sweep, so its sample size is 1.
+    m = _by_name(_doc())
+    assert m["wall_ms"]["sample_size"] == 1
+    assert m["pass_num"]["sample_size"] == 3
+
+
 def test_the_documents_build_makes_pass_the_privacy_check():
     M.validate(_doc())
     M.validate(_doc(seed=7, pool_policy="shared", base_harness_fp="a" * 32))
