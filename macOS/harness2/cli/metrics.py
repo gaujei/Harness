@@ -28,7 +28,7 @@ import argparse
 import json
 import sys
 import time
-from dataclasses import fields
+from dataclasses import MISSING, fields
 from pathlib import Path
 
 from .. import __version__
@@ -38,6 +38,78 @@ from . import _common as C
 from . import judge as judge_cli
 
 _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
+_NEEDED = {f.name for f in fields(judge_core.Scored) if f.default is MISSING and f.default_factory is MISSING}
+
+
+def _read_json(path: Path):
+    """Parse a JSON file; anything unreadable as JSON, deep nesting included, is bad input."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError:
+        raise ValueError(f"{path.name} is nested too deeply") from None
+
+
+def _load(path: Path, kind: type):
+    """Read a JSON file whose top level must be a `kind`; any other shape is bad input."""
+    data = _read_json(path)
+    if not isinstance(data, kind):
+        raise ValueError(f"{path.name} is not a JSON {kind.__name__}")
+    return data
+
+
+# Per-ledger ceilings that keep the arithmetic finite. A total over many tasks can still pass the
+# 2**53 limit of the metrics format; the document check then refuses it and nothing is written.
+_MAX_USD = 4e9
+_MAX_COUNT = 2**31
+
+
+def _number(value: object, what: str) -> float:
+    """A money amount: a real finite number between 0 and a sane ceiling (missing means 0)."""
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{what} is not a number")
+    if not 0 <= value <= _MAX_USD:  # also false for nan
+        raise ValueError(f"{what} is outside 0..{_MAX_USD:g}")
+    return float(value)
+
+
+def _whole(value: object, what: str) -> int:
+    """A whole count from 0 up to a sane ceiling (missing means 0)."""
+    if value is None:
+        return 0
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{what} is not a whole number")
+    if not 0 <= value <= _MAX_COUNT:
+        raise ValueError(f"{what} is outside 0..{_MAX_COUNT}")
+    return value
+
+
+def _score(value: object, what: str) -> int | float | None:
+    """A judge's points. Some benchmarks weigh their criteria, so fractions are real data."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{what} is not a number")
+    if not 0 <= value <= _MAX_COUNT:  # also false for nan
+        raise ValueError(f"{what} is outside 0..{_MAX_COUNT}")
+    return value
+
+
+def _text(value: object, what: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{what} is not text")
+    return value
+
+
+def _object(value: object, what: str) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} is not a JSON object")
+    return value
 
 
 def _read_summaries(ns_dir: Path, mode: str) -> tuple[list[dict], int, list[str]]:
@@ -47,18 +119,24 @@ def _read_summaries(ns_dir: Path, mode: str) -> tuple[list[dict], int, list[str]
     fell_back = 0
     domains: list[str] = []
     for path in sorted(ns_dir.glob("*/summary.json")):
-        summary = json.loads(path.read_text(encoding="utf-8"))
+        summary = _load(path, dict)
         if summary.get("domain"):
             domains.append(str(summary["domain"]))
-        record = (summary.get("modes") or {}).get(mode) or {}
-        fell_back += len(record.get("fell_back") or [])
+        record = _object(_object(summary.get("modes"), "modes").get(mode), f"modes.{mode}")
+        listed = record.get("fell_back") or []
+        if not isinstance(listed, list):
+            raise ValueError("fell_back is not a JSON array")
+        fell_back += len(listed)
         if isinstance(record.get("ledger"), dict):
-            chosen = (summary.get("selections") or {}).get(mode) or {}
+            chosen = _object(_object(summary.get("selections"), "selections").get(mode), f"selections.{mode}")
             ledgers.append(
                 {
                     **record["ledger"],
-                    "task_id": record["ledger"].get("task_id") or summary.get("task_id") or path.parent.name,
-                    "selection_usd": float(chosen.get("usd") or 0.0),
+                    "task_id": str(record["ledger"].get("task_id") or summary.get("task_id") or path.parent.name),
+                    "usd": _number(record["ledger"].get("usd"), "ledger usd"),
+                    "R": _whole(record["ledger"].get("R"), "ledger R"),
+                    "P": _whole(record["ledger"].get("P"), "ledger P"),
+                    "selection_usd": _number(chosen.get("usd"), "selection usd"),
                 }
             )
     return ledgers, fell_back, domains
@@ -127,24 +205,40 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         return _export(args, modes, root, ns_dir, judged)
-    except (ValueError, OSError, TypeError, KeyError, OverflowError, AttributeError) as exc:
-        # unreadable or odd input files and refused documents end here, never as a traceback
+    except (ValueError, OSError) as exc:
+        # Unreadable or odd input files and refused documents end here; anything else is a program
+        # error and keeps its traceback. This covers building and writing too, so a ValueError
+        # raised by a bug in those steps is also reported as "not written".
         print(f"not written: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 
 def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
-    all_rows = [
-        judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r})
-        for r in json.loads(judged.read_text(encoding="utf-8"))
-        if r.get("mode") in modes
-    ]
+    rows = _load(judged, list)
+    if not all(isinstance(r, dict) for r in rows):
+        raise ValueError(f"{judged.name} holds rows that are not JSON objects")
+    wanted = [r for r in rows if r.get("mode") in modes]
+    if any(not _NEEDED <= r.keys() for r in wanted):
+        raise ValueError(f"{judged.name} holds rows without all of: {', '.join(sorted(_NEEDED))}")
+    for r in wanted:
+        for name in ("task_id", "mode", "label", "run_id"):
+            _text(r[name], f"row {name}")
+        r["k"] = _whole(r["k"], "row k")
+        for name in ("chosen_is_base", "all_pass"):
+            if not isinstance(r.get(name, False), bool):
+                raise ValueError(f"row {name} is not true or false")
+        r["n_passed"] = _score(r.get("n_passed"), "row n_passed")
+        r["n_criteria"] = _score(r.get("n_criteria"), "row n_criteria")
+        # the tolerance lets a sum of fractional weights round just past its own maximum
+        if r["n_passed"] is not None and r["n_criteria"] is not None and r["n_passed"] > r["n_criteria"] * (1 + 1e-9):
+            raise ValueError("row n_passed is larger than n_criteria")
+    all_rows = [judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r}) for r in wanted]
     missing = [m for m in modes if not any(r.mode == m for r in all_rows)]
     if missing:
         print(f"no judged rows for mode(s): {', '.join(missing)}", file=sys.stderr)
         return 1
     sweep_file = root / "sweep.json"
-    sweep = json.loads(sweep_file.read_text(encoding="utf-8")) if sweep_file.is_file() else None
+    sweep = _read_json(sweep_file) if sweep_file.is_file() else None  # any valid JSON
     if sweep is not None and not _is_this_sweep(sweep, args, modes):
         sweep = None
 
