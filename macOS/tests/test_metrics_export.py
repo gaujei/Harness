@@ -297,6 +297,16 @@ def test_write_cleans_up_when_linking_fails(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_write_cleans_up_when_fsync_fails(tmp_path, monkeypatch):
+    def no_fsync(*a, **k):
+        raise OSError(1, "I/O error")
+
+    monkeypatch.setattr(M.os, "fsync", no_fsync)
+    with pytest.raises(OSError):
+        M.write(tmp_path, _doc())
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_write_refuses_a_bare_repository(tmp_path):
     bare = tmp_path / "bare.git"
     for name in ("objects", "refs"):
