@@ -64,6 +64,26 @@ def _read_summaries(ns_dir: Path, mode: str) -> tuple[list[dict], int, list[str]
     return ledgers, fell_back, domains
 
 
+def _is_this_sweep(sweep: object, args, modes: tuple[str, ...]) -> bool:
+    """Whether sweep.json describes exactly the one mode being exported.
+
+    The file is written once for the whole root and covers every mode of its sweep, so its wall
+    time can only stand for a single mode when the file names that mode and no other. A file
+    that does not list its modes, or lists them in an odd shape, is never used.
+    """
+    if not isinstance(sweep, dict):
+        return False
+    listed = sweep.get("modes")
+    return (
+        sweep.get("k") == args.k
+        and sweep.get("seed") == args.seed
+        and sweep.get("benchmark") == args.bench
+        and len(modes) == 1
+        and isinstance(listed, list)
+        and listed == [modes[0]]
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="harness2.cli.metrics", description=__doc__, formatter_class=C.HelpFormatter
@@ -125,14 +145,7 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
         return 1
     sweep_file = root / "sweep.json"
     sweep = json.loads(sweep_file.read_text(encoding="utf-8")) if sweep_file.is_file() else None
-    # sweep.json is one file for the whole root and covers every mode of its sweep: use it only
-    # when it is this very sweep's, and for one mode only when that is the sweep's single mode.
-    if sweep is not None and (
-        sweep.get("k") != args.k
-        or sweep.get("seed") != args.seed
-        or sweep.get("benchmark") != args.bench
-        or list(sweep.get("modes") or []) != [modes[0]] * (len(modes) == 1 and len(sweep.get("modes") or []) == 1)
-    ):
+    if sweep is not None and not _is_this_sweep(sweep, args, modes):
         sweep = None
 
     now = int(time.time())
