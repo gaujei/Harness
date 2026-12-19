@@ -320,8 +320,9 @@ def build(
 
     wall = _wall_ms(sweep)
     if wall is not None:
-        # wall_ms is one elapsed time for the whole sweep (finished_at minus started_at in
-        # sweep.json), not a per-task measurement, so its sample size is 1 however many tasks ran.
+        # wall_ms is the elapsed time of the run_sweep invocation that wrote sweep.json (finished_at
+        # minus started_at). It is one measurement, not per task, so its sample size is 1; tasks a
+        # resumed run skipped, and judging time, are not part of it.
         metrics.append(
             _metric(
                 "wall_ms",
