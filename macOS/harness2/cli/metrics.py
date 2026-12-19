@@ -276,7 +276,20 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
     if taken:
         print(f"not written: metrics file already exists (files are only added): {', '.join(taken)}", file=sys.stderr)
         return 1
-    written = [metrics_export.write(args.metrics_dir, d) for d in docs]
+    written: list[Path] = []
+    try:
+        for d in docs:
+            written.append(metrics_export.write(args.metrics_dir, d))
+    except (ValueError, OSError) as exc:
+        if not written:
+            raise
+        # files are only ever added, so the ones already written stay; say which they are
+        print(
+            f"only partly written: {type(exc).__name__}: {exc}; already written: "
+            f"{', '.join(str(path) for path in written)}",
+            file=sys.stderr,
+        )
+        return 1
     for path in written:
         print(path)
     return 0
