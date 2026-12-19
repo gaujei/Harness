@@ -355,3 +355,61 @@ def test_very_deep_nesting_stops_with_a_message(judged, tmp_path, capsys):
     (judged / "runs" / "demo-oc-agg2" / "judged.json").write_text(deep, encoding="utf-8")
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "t6")) == 1
     assert "not written: ValueError:" in capsys.readouterr().err
+
+
+def test_a_whole_float_k_is_read_as_a_number(judged, tmp_path):
+    _rewrite_judged(judged, lambda row: row.__setitem__("k", 2.0))
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "f1")) == 0
+    assert (tmp_path / "metrics").exists()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"chosen_is_base": "false"}, {"chosen_is_base": 1}, {"all_pass": "no"}, {"all_pass": None},
+     {"n_passed": 99, "n_criteria": 1}, {"k": 2.5}],
+)
+def test_judged_values_that_would_give_wrong_numbers_are_refused(judged, tmp_path, capsys, changes):
+    _rewrite_judged(judged, lambda row: row.update(changes))
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "f2")) == 1
+    assert capsys.readouterr().err.startswith("not written: ValueError:")
+    assert not (tmp_path / "metrics").exists()
+
+
+def test_a_deeply_nested_sweep_file_stops_with_a_message(judged, tmp_path, capsys):
+    (judged / "sweep.json").write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "f3")) == 1
+    assert "not written: ValueError:" in capsys.readouterr().err
+    assert not (tmp_path / "metrics").exists()
+
+
+def test_whole_float_counts_and_extra_ledger_keys_still_export(judged, tmp_path):
+    for key, value in (("R", 3.0), ("P", 2.0), ("note", {"any": ["thing"]})):
+        _set_ledger(judged, key, value)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "f4")) == 0
+
+
+def test_odd_but_harmless_domain_and_task_id_values_still_export(judged, tmp_path):
+    for path in judged.glob("**/summary.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        summary["domain"] = {"nested": "x" * 2000}
+        for record in summary["modes"].values():
+            if isinstance(record.get("ledger"), dict):
+                record["ledger"]["task_id"] = [1, 2]
+        path.write_text(json.dumps(summary), encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "f5")) == 0
+    text = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "metrics").glob("*.json"))
+    assert "x" * 50 not in text
+
+
+def test_a_total_past_the_format_limit_is_refused_and_writes_nothing(judged, tmp_path, capsys):
+    for path in judged.glob("**/summary.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        for mode, record in summary["modes"].items():
+            if isinstance(record.get("ledger"), dict):
+                record["ledger"]["usd"] = 4e9
+                summary.setdefault("selections", {}).setdefault(mode, {})["usd"] = 4e9
+        path.write_text(json.dumps(summary), encoding="utf-8")
+    # two tasks of 8e9 each pass the format's limit: refused with a message, nothing written
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "f6")) == 1
+    assert "not written: ValueError:" in capsys.readouterr().err
+    assert not (tmp_path / "metrics").exists()

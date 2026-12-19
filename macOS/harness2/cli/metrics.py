@@ -41,18 +41,25 @@ _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
 _NEEDED = {f.name for f in fields(judge_core.Scored) if f.default is MISSING and f.default_factory is MISSING}
 
 
-def _load(path: Path, kind: type):
-    """Read a JSON file whose top level must be a `kind`; any other shape is bad input."""
+def _read_json(path: Path):
+    """Parse a JSON file; anything unreadable as JSON, deep nesting included, is bad input."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except RecursionError:
         raise ValueError(f"{path.name} is nested too deeply") from None
+
+
+def _load(path: Path, kind: type):
+    """Read a JSON file whose top level must be a `kind`; any other shape is bad input."""
+    data = _read_json(path)
     if not isinstance(data, kind):
         raise ValueError(f"{path.name} is not a JSON {kind.__name__}")
     return data
 
 
-_MAX_USD = 4e9  # two such amounts still add up to well under the 2**53 micro-dollar ceiling
+# Per-ledger ceilings that keep the arithmetic finite. A total over many tasks can still pass the
+# 2**53 limit of the metrics format; the document check then refuses it and nothing is written.
+_MAX_USD = 4e9
 _MAX_COUNT = 2**31
 
 
@@ -189,8 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _export(args, modes, root, ns_dir, judged)
     except (ValueError, OSError) as exc:
-        # unreadable or odd input files and refused documents end here; anything else is a
-        # program error and keeps its traceback
+        # Unreadable or odd input files and refused documents end here; anything else is a program
+        # error and keeps its traceback. This covers building and writing too, so a ValueError
+        # raised by a bug in those steps is also reported as "not written".
         print(f"not written: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
@@ -205,18 +213,21 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
     for r in wanted:
         for name in ("task_id", "mode", "label", "run_id"):
             _text(r[name], f"row {name}")
-        if r["k"] is None or isinstance(r["k"], bool):
-            raise ValueError("row k is not a whole number")
-        _whole(r["k"], "row k")
+        r["k"] = _whole(r["k"], "row k")
+        for name in ("chosen_is_base", "all_pass"):
+            if not isinstance(r.get(name, False), bool):
+                raise ValueError(f"row {name} is not true or false")
         r["n_passed"] = _whole(r.get("n_passed"), "row n_passed", optional=True)
         r["n_criteria"] = _whole(r.get("n_criteria"), "row n_criteria", optional=True)
+        if r["n_passed"] is not None and r["n_criteria"] is not None and r["n_passed"] > r["n_criteria"]:
+            raise ValueError("row n_passed is larger than n_criteria")
     all_rows = [judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r}) for r in wanted]
     missing = [m for m in modes if not any(r.mode == m for r in all_rows)]
     if missing:
         print(f"no judged rows for mode(s): {', '.join(missing)}", file=sys.stderr)
         return 1
     sweep_file = root / "sweep.json"
-    sweep = json.loads(sweep_file.read_text(encoding="utf-8")) if sweep_file.is_file() else None  # any valid JSON
+    sweep = _read_json(sweep_file) if sweep_file.is_file() else None  # any valid JSON
     if sweep is not None and not _is_this_sweep(sweep, args, modes):
         sweep = None
 
