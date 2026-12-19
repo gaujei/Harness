@@ -20,11 +20,14 @@ installs anything.
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import lmstudio
 
@@ -38,6 +41,16 @@ class Check:
     ok: bool
     detail: str
     required: bool = True
+    # True when the thing is simply not there (not installed, no server): "not connected", as
+    # opposed to present but broken. The sandbox is never marked so; its absence is a failure.
+    missing: bool = False
+
+    @property
+    def state(self) -> str:
+        """`ok`, `absent` (not connected) or `failed`: facts only, never a colour."""
+        if self.ok:
+            return "ok"
+        return "absent" if self.missing else "failed"
 
 
 def check_python(version: tuple[int, int] | None = None) -> Check:
@@ -52,7 +65,12 @@ def check_opencode(binary: str | None = None) -> Check:
     name = binary or config.OPENCODE_BIN
     path = shutil.which(name) or (name if Path(name).is_file() else None)
     if path is None:
-        return Check("opencode", False, f"not found: {name!r} (set HARNESS2_OPENCODE_BIN)")
+        # A program the owner named and that is not there is a mistake (failed); the default
+        # name simply not being installed is "not connected" (absent).
+        chosen = bool(binary) or bool(os.environ.get("HARNESS2_OPENCODE_BIN"))
+        return Check(
+            "opencode", False, f"not found: {name!r} (set HARNESS2_OPENCODE_BIN)", missing=not chosen
+        )
     try:
         p = subprocess.run(
             [path, "--version"], capture_output=True, text=True, timeout=15, check=False
@@ -83,10 +101,11 @@ def check_lm_studio(base_url: str | None = None) -> Check:
         return Check(
             "lm-studio",
             False,
-            f"no server at {base} (start it in LM Studio: Developer → Start Server)",
+            f"no server at {safe_url(base)} (start it in LM Studio: Developer → Start Server)",
+            missing=True,
         )
     loaded = sorted(m for m, s in states.items() if s == "loaded")
-    detail = f"{base}: {len(states)} model(s) known, loaded: {', '.join(loaded) or 'none'}"
+    detail = f"{safe_url(base)}: {len(states)} model(s) known, loaded: {', '.join(loaded) or 'none'}"
     return Check("lm-studio", True, detail)
 
 
@@ -97,10 +116,18 @@ def check_model(model: str | None = None, base_url: str | None = None) -> Check 
     wanted = model if model is not None else config.IMPROVER_MODEL
     if not wanted:
         return None
-    served = lmstudio.list_model_ids(base_url or config.LOCAL_BASE_URL)
+    base = base_url or config.LOCAL_BASE_URL
+    served = lmstudio.list_model_ids(base)
     if wanted in served:
         return Check("model", True, f"{wanted} is served")
-    return Check("model", False, f"{wanted} is not served by LM Studio (check the model ID)")
+    # No server at all is "not connected"; a running server without this model is a wrong ID.
+    reachable = bool(served) or lmstudio.model_states(base) is not None
+    return Check(
+        "model",
+        False,
+        f"{wanted} is not served by LM Studio (check the model ID)",
+        missing=not reachable,
+    )
 
 
 def local_checks(
@@ -127,4 +154,50 @@ def print_report(checks: list[Check]) -> int:
     for c in checks:
         mark = "ok  " if c.ok else ("FAIL" if c.required else "warn")
         print(f"  [{mark}] {c.name}: {c.detail}")
+    return 0 if all(c.ok or not c.required for c in checks) else 1
+
+
+def scrub_home(text: str) -> str:
+    """Show the home folder as `~` so a report carries no user name.
+
+    Only the whole folder is replaced (`/Users/ab`, not the start of `/Users/abc`), ignoring
+    case and a `/private` prefix.
+    """
+    home = str(Path.home())
+    if not home or home == "/":
+        return text
+    pattern = rf"(?<![\w.-])(?:/private)?{re.escape(home)}(?![\w.-])"
+    return re.sub(pattern, "~", text, flags=re.IGNORECASE)
+
+
+def safe_url(url: str) -> str:
+    """A connection address without credentials, query or a remote host name."""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return "<unreadable address>"
+    if not parts.scheme or not host:
+        return "<unreadable address>"
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        host = "<remote host>"
+    elif ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}{f':{port}' if port else ''}{parts.path}"
+
+
+def report_json(checks: list[Check]) -> dict:
+    """The checks as plain facts for another program: name, state, required, detail."""
+    return {
+        "schema_version": "1",
+        "module_id": "harness2",
+        "checks": [
+            {"name": c.name, "state": c.state, "required": c.required, "detail": scrub_home(c.detail)}
+            for c in checks
+        ],
+    }
+
+
+def exit_code(checks: list[Check]) -> int:
+    """0 when every required check passed, else 1; an absent optional item never fails."""
     return 0 if all(c.ok or not c.required for c in checks) else 1

@@ -24,6 +24,7 @@ macOS adaptation notes (CLI-C):
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
 from ..platform import deps
@@ -39,6 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--model", default=None, help="model ID to verify (default: HARNESS2_IMPROVER_MODEL)"
     )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="print the checks as JSON facts (name, state ok/absent/failed, required, detail)",
+    )
     args = p.parse_args(argv)
 
     if args.bench != SUPPORTED_BENCH:
@@ -48,8 +54,12 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    checks = deps.local_checks(model=args.model)
+    if args.json:
+        print(json.dumps(deps.report_json(checks), ensure_ascii=False, indent=1, sort_keys=True))
+        return deps.exit_code(checks)
     print("== local dependencies ==")
-    return deps.print_report(deps.local_checks(model=args.model))
+    return deps.print_report(checks)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ _FORWARDED = {
     "demo": "demo",
     "bridge": "bridge",
     "pack": "pack",
+    "uninstall": "uninstall",
 }
 _LOCAL = ("status", "switch", "unload", "check-env")
 # Manual model load/unload is disabled by the 2026-12-07 local-model rule: models load on demand
