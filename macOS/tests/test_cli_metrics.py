@@ -236,3 +236,25 @@ def test_two_modes_never_use_a_sweep_file_even_without_a_mode_list(judged, tmp_p
     path.write_text(json.dumps(sweep), encoding="utf-8")
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "two")) == 0
     assert "wall_ms" not in _names(tmp_path, "harness2.two-agg.metrics.json")
+
+
+def test_a_real_single_mode_sweep_is_used_for_wall_time(tmp_path):
+    out = tmp_path / "solo-sweep"
+    solo = ["--modes", "parallel"]
+    assert sweep_cli.main(["--bench", "demo", "--k", "2", *solo, "--output", str(out)]) == 0
+    assert judge_cli.main(["--bench", "demo", "--k", "2", *solo, "--output", str(out)]) == 0
+    assert metrics_cli.main(_solo_args(out, tmp_path, "real")) == 0
+    assert "wall_ms" in _names(tmp_path, "harness2.real.metrics.json")
+
+
+@pytest.mark.parametrize("text", ["[]", "7", '"x"', "null", "{not json"])
+def test_a_sweep_file_that_is_not_an_object_never_blocks_the_export(judged, tmp_path, text):
+    # Deliberate: wall time is optional, so a damaged sweep.json only drops it (the export
+    # still succeeds). Unreadable JSON is the one case that stops with a message.
+    (judged / "sweep.json").write_text(text, encoding="utf-8")
+    code = metrics_cli.main(_solo_args(judged, tmp_path, "odd"))
+    if text == "{not json":
+        assert code == 1 and not (tmp_path / "metrics").exists()
+    else:
+        assert code == 0
+        assert "wall_ms" not in _names(tmp_path, "harness2.odd.metrics.json")
