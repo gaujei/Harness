@@ -262,3 +262,37 @@ def test_a_sweep_file_that_is_not_json_stops_with_a_message_and_writes_nothing(j
     assert metrics_cli.main(_solo_args(judged, tmp_path, "broken")) == 1
     assert "not written:" in capsys.readouterr().err
     assert not (tmp_path / "metrics").exists()
+
+
+def _first_summary(judged):
+    return sorted(judged.glob("**/summary.json"))[0]
+
+
+@pytest.mark.parametrize("text", ["[]", "{}", "7", '"x"', "null", '[1, 2]', '[{"mode": "agg"}]'])
+def test_judged_rows_of_an_odd_shape_stop_with_a_message(judged, tmp_path, capsys, text):
+    (judged / "runs" / "demo-oc-agg2" / "judged.json").write_text(text, encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "o1")) == 1
+    assert capsys.readouterr().err.strip()
+    assert not (tmp_path / "metrics").exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[]", "7", "null", '{"modes": {"agg": 5}}',
+     '{"modes": {"agg": {"ledger": {}, "fell_back": 3}}}',
+     '{"modes": {"agg": {"ledger": {}}}, "selections": {"agg": {"usd": [1]}}}'],
+)
+def test_a_summary_of_an_odd_shape_stops_with_a_message(judged, tmp_path, capsys, text):
+    _first_summary(judged).write_text(text, encoding="utf-8")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "o2")) == 1
+    assert "not written:" in capsys.readouterr().err
+    assert not (tmp_path / "metrics").exists()
+
+
+def test_a_program_error_is_not_swallowed_as_bad_input(judged, tmp_path, monkeypatch):
+    def broken(*a, **k):
+        raise KeyError("bug")
+
+    monkeypatch.setattr(metrics_cli, "_read_summaries", broken)
+    with pytest.raises(KeyError):
+        metrics_cli.main(_args(judged, tmp_path, "--run-id", "o3"))
