@@ -68,20 +68,17 @@ import argparse
 import json
 import math
 import os
-import random
 import re
 import secrets
 import shlex
 import shutil
-import socket
 import stat
 import sys
 from pathlib import Path
 from typing import Iterable, Iterator
-from urllib.parse import urlsplit
 
 from .. import config
-from ..core import sandbox
+from ..core import opencode_server, sandbox
 from ..core.run_outcome import _atomic_json, run_bounded
 from ..substrate.opencode import OPENCODE_SURFACE, _provider_keys, iter_event_lines
 from . import openai_relay
@@ -97,8 +94,7 @@ OLLAMA_PORT = 11434
 # The ports OpenCode's server may use. The sandbox cannot stop a solver that listens on its
 # port from being reached over the network, so the firewall rule in scripts/jb-pf.conf blocks
 # this range. Keep the two in step.
-SERVE_PORTS = range(47800, 47900)
-_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+SERVE_PORTS = opencode_server.SERVE_PORTS
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -290,37 +286,7 @@ def _model_port(model: str) -> int:
         default = OLLAMA_PORT
     else:
         raise ValueError(f"only local models (lmstudio/, ollama/) can run: {model!r}")
-    parts = urlsplit(url if "://" in url else f"http://{url}")
-    if parts.hostname not in _LOCAL_HOSTS:
-        raise ValueError(f"the model server must be on this machine: {url!r}")
-    return parts.port or default or (443 if parts.scheme == "https" else 80)
-
-
-# Starts OpenCode's server, waits for it, runs the prompt against it. Both are inside the
-# sandbox. $1 = opencode, $2 = port, $3 = model, $4 = prompt.
-#
-# Ready means our own server says it listens on that port. That something answers on the port
-# is not enough: another program may have taken it after `_free_port` released it, and would
-# be sent the prompt and the password.
-_LAUNCH = """
-"$1" serve --hostname 127.0.0.1 --port "$2" > server.log 2>&1 &
-server=$!
-tries=0
-until kill -0 $server 2>/dev/null &&
-    /usr/bin/grep -qxF "server listening on http://127.0.0.1:$2" server.log; do
-  tries=$((tries + 1))
-  if [ $tries -ge 150 ] || ! kill -0 $server 2>/dev/null; then
-    echo "opencode server did not start:" >&2
-    cat server.log >&2
-    exit 1
-  fi
-  sleep 0.2
-done
-"$1" run --server "http://127.0.0.1:$2" --model "$3" --format json "$4"
-status=$?
-kill $server 2>/dev/null
-exit $status
-"""
+    return opencode_server.local_port(url, default)
 
 
 def _within(path: Path, folder: Path) -> bool:
@@ -356,15 +322,8 @@ def _solver_venv(private: Iterable[Path]) -> Path | None:
 
 
 def _free_port() -> int:
-    """A port in `SERVE_PORTS` that is free now, picked at random so runs rarely collide."""
-    for port in random.sample(SERVE_PORTS, len(SERVE_PORTS)):
-        with socket.socket() as probe:
-            try:
-                probe.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-        return port
-    raise RuntimeError(f"no free port in {SERVE_PORTS.start}-{SERVE_PORTS.stop - 1}")
+    """A port in `SERVE_PORTS` that is free now."""
+    return opencode_server.free_port(SERVE_PORTS)
 
 
 def _reports_error(stream: Path) -> bool:
@@ -450,7 +409,7 @@ def run_rollout(
     # Never the shared background server: it would run outside the sandbox.
     server_port = _free_port()
     argv = [
-        "/bin/sh", "-c", _LAUNCH, "sh",
+        "/bin/sh", "-c", opencode_server.LAUNCH, "sh",
         shutil.which(config.OPENCODE_BIN), str(server_port), model,
         instructions + suffix,
     ]

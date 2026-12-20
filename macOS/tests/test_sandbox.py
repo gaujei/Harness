@@ -57,21 +57,17 @@ def test_model_arg_keeps_full_lmstudio_id():
     assert _proposer()._model_arg() == f"lmstudio/{MODEL}"
 
 
-def test_argv_has_no_dir_and_runs_standalone_auto():
-    argv = _proposer()._opencode_argv("hi", opencode_bin="/bin/oc")
-    assert "--dir" not in argv
-    assert argv[0] == "/bin/oc"
-    for flag in ("--standalone", "--auto"):
-        assert flag in argv
-    assert argv[argv.index("--format") + 1] == "json"
-    assert argv[argv.index("--model") + 1] == f"lmstudio/{MODEL}"
-    assert argv[-1] == "hi"
+def test_argv_starts_its_own_server_and_runs_auto():
+    argv = _proposer()._opencode_argv("hi", opencode_bin="/bin/oc", port=47800)
+    assert argv[:2] == ["/bin/sh", "-c"] and "--standalone" not in argv[2]
+    assert "--dir" not in argv[2]
+    assert argv[4:] == ["/bin/oc", "47800", f"lmstudio/{MODEL}", "hi", "--auto"]
 
 
 def test_argv_never_passes_variant_even_when_effort_set():
     # OpenCode v2.4.1 rejects --variant ("Unrecognized flag"); effort must not reach argv.
     p = Proposer(ChannelSpec(kind="opencode", model=MODEL, effort="high"))
-    argv = p._opencode_argv("hi", opencode_bin="oc")
+    argv = p._opencode_argv("hi", opencode_bin="oc", port=47800)
     assert "--variant" not in argv
 
 

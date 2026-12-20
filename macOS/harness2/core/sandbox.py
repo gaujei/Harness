@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import pwd
+import shutil
 import signal
 import subprocess
 import time
@@ -168,18 +169,34 @@ def _owner_opencode_dirs() -> list[Path]:
     return [home / part / "opencode" for part in (".config", ".local/share", ".local/state", ".cache")]
 
 
-def os_wrap_argv(argv: list[str], work: Path | str) -> list[str]:
-    """Prefix `argv` with `sandbox-exec -p <profile>`. Refuses if sandbox-exec is missing.
+def os_wrap_argv(
+    argv: list[str],
+    work: Path | str,
+    *,
+    local_ports: Iterable[int] = (),
+    serve_ports: Iterable[int] = (),
+    program: str | None = None,
+) -> list[str]:
+    """Run `argv` under `solver_profile` plus the limits for a proposer session.
 
-    On top of `os_profile`: the model cannot write the run's OpenCode settings (`.home`,
-    `.occonfig`), where a config or plugin would undo `provider_lock`, and nothing in the run can
-    read the owner's own OpenCode folders, which hold the paid logins.
+    On top of what a solver gets: the model cannot write the run's OpenCode settings (`.home`,
+    `.occonfig`), where a config or plugin would undo `provider_lock`, and nothing in the run
+    can read the owner's own OpenCode folders, which hold the paid logins. `program` (default
+    `argv[0]`) stays readable even if it is installed under a home folder. Refuses if
+    sandbox-exec is missing.
     """
     root = Path(work).resolve()
-    locked = " ".join(f"(subpath {_quote(root / name)})" for name in (".home", ".occonfig"))
+    name = program or argv[0]
+    locked = " ".join(f"(subpath {_quote(root / part)})" for part in (".home", ".occonfig"))
     hidden = " ".join(f"(subpath {_quote(path.resolve())})" for path in _owner_opencode_dirs())
+    profile = solver_profile(
+        work,
+        local_ports=local_ports,
+        serve_ports=serve_ports,
+        readable=[Path(shutil.which(name) or name).absolute()],
+    )
     rules = f"(deny file-write* {locked})\n(deny file-read* {hidden})\n"
-    return _sandboxed(argv, os_profile(work) + rules)
+    return _sandboxed(argv, profile + rules)
 
 
 def _sandboxed(argv: list[str], profile: str) -> list[str]:
