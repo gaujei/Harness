@@ -20,11 +20,18 @@ macOS adaptation notes:
 """
 
 import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
-from harness2.core.proposer import Proposer, ProposerError, Reply
+from harness2.core import proposer as proposer_module
+from harness2.core.proposer import SYSTEM_ARG_MAX, Proposer, ProposerError, Reply
 
 
 class TestProposerError:
@@ -57,10 +64,28 @@ class TestReply:
         assert bool(reply) is False
 
 
-def _spec(model="test-model", kind="opencode"):
+def _spec(model="test-model", kind="opencode", **kwargs):
     from harness2.core.spec import ChannelSpec
 
-    return ChannelSpec(kind=kind, model=model)
+    return ChannelSpec(kind=kind, model=model, **kwargs)
+
+
+@pytest.fixture
+def fake_opencode_bin(fake_opencode_bin, monkeypatch):
+    """Run the fake's reply modes without a loopback server or detached children."""
+    def wrap_fake(argv, cwd, *, program, **kwargs):
+        assert program == argv[4] == fake_opencode_bin
+        return argv
+
+    monkeypatch.setattr(proposer_module.opencode_server, "free_port", lambda: 47800)
+    monkeypatch.setattr(
+        proposer_module.opencode_server, "LAUNCH", 'exec "$1" run --model "$3" --format json "$4"'
+    )
+    # These reply tests run in hosts that prohibit nested sandboxes and process listings.
+    monkeypatch.setattr(proposer_module.sandbox, "os_wrap_argv", wrap_fake)
+    monkeypatch.setattr(proposer_module.sandbox, "kill_leftovers", lambda cwd: 0)
+    monkeypatch.setattr(proposer_module, "_token_pids", lambda token, timeout: [])
+    return fake_opencode_bin
 
 
 class TestProposer:
@@ -195,15 +220,15 @@ class TestProposer:
         monkeypatch.setenv("FAKE_OC_MODE", "record")
         monkeypatch.setenv("FAKE_OC_ANSWER", "cached answer")
 
-        # Count subprocess.run calls to verify caching
-        _call_count = [0]
-        real_subprocess_run = __import__("subprocess").run
+        call_count = 0
+        run_contained = proposer_module._run_contained
 
         def _counting_run(*args, **kw):
-            _call_count[0] += 1
-            return real_subprocess_run(*args, **kw)
+            nonlocal call_count
+            call_count += 1
+            return run_contained(*args, **kw)
 
-        monkeypatch.setattr("harness2.core.proposer.subprocess.run", _counting_run)
+        monkeypatch.setattr(proposer_module, "_run_contained", _counting_run)
 
         try:
             # First call: should run the subprocess (counter becomes 1)
@@ -230,16 +255,394 @@ class TestProposer:
             assert r2.cached is True
 
             # Verify only one subprocess was started
-            assert _call_count[0] == 1
+            assert call_count == 1
         finally:
             monkeypatch.delenv("FAKE_OC_MODE", raising=False)
             monkeypatch.delenv("FAKE_OC_ANSWER", raising=False)
 
-    def test_call_claude_cli_not_supported(self):
-        """claude_cli kind raises NotImplementedError."""
-        proposer = Proposer(_spec(kind="claude_cli"))
-        with pytest.raises(NotImplementedError, match="claude_cli is not supported"):
-            proposer.call("test mission", None, "label")
+@pytest.fixture
+def fake_cli(tmp_path, monkeypatch, request):
+    launcher = tmp_path / "fake claude"
+    python = shlex.quote(os.path.realpath(sys.executable))
+    script = Path(__file__).with_name("fixtures") / "fake_claude.py"
+    launcher.write_text(
+        f'#!/bin/sh\nexec {python} {shlex.quote(str(script))} "$@"\n', encoding="utf-8"
+    )
+    launcher.chmod(0o755)
+    record = tmp_path / "claude.json"
+    home = Path.home()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(proposer_module, "_claude_path", lambda: str(launcher))
+    for name in ("STDOUT", "STDERR", "RC", "SLEEP", "CHILD", "DETACHED"):
+        monkeypatch.delenv(f"FAKE_CLAUDE_{name}", raising=False)
+    for name in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(record))
+    if "native_process_listing" not in request.fixturenames:
+        # Reply and argument tests only launch the fixture's original process group.
+        monkeypatch.setattr(proposer_module, "_token_pids", lambda token, timeout: [])
+
+    def read_record():
+        return json.loads(record.read_text(encoding="utf-8"))
+
+    return read_record
+
+
+@pytest.fixture
+def native_process_listing():
+    try:
+        proposer_module._token_pids("test-process-listing", 2)
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+
+def _cli_spec(**kwargs):
+    return _spec(kind="claude_cli", **kwargs)
+
+
+class TestClaudeCli:
+    def test_claude_cli_success(self, fake_cli, tmp_path):
+        assert Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.02, "")
+
+    def test_claude_cli_no_skip_permissions_by_default(self, fake_cli, tmp_path):
+        audit = tmp_path / "audit"
+        reply = Proposer(_cli_spec(), audit_dir=audit).call("mission", None, "label")
+        assert reply.ok and reply.channel == "claude_cli"
+        assert reply.text == "ok"
+        assert fake_cli()["argv"] == [
+            "-p", "--output-format", "json", "--model", "test-model", "--effort", "high",
+            "--tools", "",
+        ]
+        meta = json.loads(next(audit.glob("*.meta.json")).read_text(encoding="utf-8"))
+        assert meta["skip_permissions"] is False
+
+    def test_claude_cli_skip_permissions_opt_in(self, fake_cli, tmp_path):
+        audit = tmp_path / "audit"
+        Proposer(_cli_spec(), audit_dir=audit).call("mission", None, "label")
+        reply = Proposer(_cli_spec(skip_permissions=True), audit_dir=audit).call(
+            "mission", None, "label"
+        )
+        assert not reply.cached
+        assert "--dangerously-skip-permissions" in fake_cli()["argv"]
+        assert "--tools" not in fake_cli()["argv"]
+        metadata = [json.loads(path.read_text(encoding="utf-8")) for path in audit.glob("*.meta.json")]
+        assert sorted(meta["skip_permissions"] for meta in metadata) == [False, True]
+
+    def test_claude_cli_cache_uses_model(self, fake_cli, tmp_path, monkeypatch):
+        audit = tmp_path / "audit"
+        sonnet = Proposer(_cli_spec(model="claude-sonnet-4-6"), audit_dir=audit)
+        haiku = Proposer(_cli_spec(model="claude-haiku-4-5"), audit_dir=audit)
+
+        first = sonnet.call("mission", None, "label")
+        argv = fake_cli()["argv"]
+        assert argv[argv.index("--model") + 1] == sonnet.spec.model
+
+        monkeypatch.setenv("FAKE_CLAUDE_STDOUT", '{"text":"haiku reply"}')
+        second = haiku.call("mission", None, "label")
+        assert not second.cached
+        assert second.text == "haiku reply"
+        argv = fake_cli()["argv"]
+        assert argv[argv.index("--model") + 1] == haiku.spec.model
+
+        cached = sonnet.call("mission", None, "label")
+        assert cached.cached
+        assert cached.text == first.text
+
+    @pytest.mark.parametrize(
+        ("envelope", "cause"),
+        [
+            ({"is_error": True, "subtype": "success", "result": "failed"}, "is_error"),
+            ({"subtype": "error_max_turns", "result": "failed"}, "error_max_turns"),
+            ({}, "missing or invalid reply text"),
+            ({"result": ""}, "missing or invalid reply text"),
+            ({"text": " \n"}, "missing or invalid reply text"),
+            ({"result": {"answer": "x"}}, "missing or invalid reply text"),
+            ({"text": 42}, "missing or invalid reply text"),
+        ],
+    )
+    def test_claude_cli_error_payload(self, fake_cli, tmp_path, monkeypatch, envelope, cause):
+        monkeypatch.setenv(
+            "FAKE_CLAUDE_STDOUT", json.dumps({**envelope, "total_cost_usd": 0.01})
+        )
+        text, cost, err = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert text == ""
+        assert cost == 0.01
+        assert err.startswith("CLI error: ")
+        assert cause in err
+
+    @pytest.mark.parametrize("stdout", ["not json", "", "[]", '"text"', 'banner\n{"result":"ok"}'])
+    def test_claude_cli_requires_json_object(self, fake_cli, tmp_path, monkeypatch, stdout):
+        monkeypatch.setenv("FAKE_CLAUDE_STDOUT", stdout)
+        assert Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30) == (
+            "", 0.0, "not a JSON reply",
+        )
+
+    @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+    def test_claude_cli_rejects_nonstandard_json_constants(
+        self, fake_cli, tmp_path, monkeypatch, constant
+    ):
+        monkeypatch.setenv("FAKE_CLAUDE_STDOUT", f'{{"result":"ok","extra":{constant}}}')
+        assert Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30) == (
+            "", 0.0, "not a JSON reply",
+        )
+
+    def test_claude_cli_json_success_with_nonzero_exit(self, fake_cli, tmp_path, monkeypatch):
+        monkeypatch.setenv("FAKE_CLAUDE_RC", "2")
+        stderr = "x" * 300 + "tail-of-stderr"
+        monkeypatch.setenv("FAKE_CLAUDE_STDERR", stderr)
+        with pytest.raises(ProposerError, match=f"rc=2: {stderr[-300:]}$") as exc:
+            Proposer(_cli_spec(), attempts=1).call("mission", None, "label")
+        assert exc.value.cost_usd == 0.02
+
+    @pytest.mark.parametrize(
+        "cost_json", ["null", '"0.02"', '"invalid"', "{}", "[]", "true", "1e309", "-1", str(10**400)]
+    )
+    def test_claude_cli_invalid_cost_is_zero(self, fake_cli, tmp_path, monkeypatch, cost_json):
+        monkeypatch.setenv("FAKE_CLAUDE_STDOUT", f'{{"result":"ok","total_cost_usd":{cost_json}}}')
+        assert Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.0, "")
+
+    def test_claude_cli_caps_cost_per_attempt(self, fake_cli, monkeypatch):
+        monkeypatch.setenv(
+            "FAKE_CLAUDE_STDOUT", '{"is_error":true,"result":"failed","total_cost_usd":1e308}'
+        )
+
+        def prepare_retry(_delay):
+            monkeypatch.setenv("FAKE_CLAUDE_STDOUT", '{"result":"ok","total_cost_usd":1e308}')
+
+        monkeypatch.setattr(proposer_module.time, "sleep", prepare_retry)
+        reply = Proposer(_cli_spec(), attempts=2).call("mission", None, "label")
+        assert reply.attempts == 2
+        assert reply.text == "ok"
+        assert reply.cost_usd == 2e6
+
+    def test_claude_cli_bad_json_rc1(self, fake_cli, tmp_path, monkeypatch):
+        monkeypatch.setenv("FAKE_CLAUDE_STDOUT", "not json")
+        monkeypatch.setenv("FAKE_CLAUDE_STDERR", "tail-of-stderr")
+        monkeypatch.setenv("FAKE_CLAUDE_RC", "1")
+        text, cost, err = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert (text, cost, err) == ("", 0.0, "rc=1: tail-of-stderr")
+
+    @pytest.mark.parametrize("character", ["S", "好"])
+    def test_claude_cli_long_system_goes_to_stdin(self, fake_cli, tmp_path, character):
+        system = character * (SYSTEM_ARG_MAX // len(character.encode("utf-8")) + 1)
+        Proposer(_cli_spec())._claude_cli(tmp_path, "MISSION-BODY", system, 30)
+        record = fake_cli()
+        assert record["stdin"] == f"# SYSTEM INSTRUCTIONS\n\n{system}\n\n# END\n\nMISSION-BODY"
+        assert record["argv"][-2:] == [
+            "--append-system-prompt",
+            "Follow the SYSTEM INSTRUCTIONS block at the top of the message.",
+        ]
+        assert not any(system in arg for arg in record["argv"])
+
+    def test_claude_cli_mission_not_in_argv(self, fake_cli, tmp_path):
+        mission = 'say " & del * `x` %PATH% 好'
+        system = 'Follow these rules. Preserve quotes: " & %PATH%\n'
+        Proposer(_cli_spec(effort="low"))._claude_cli(tmp_path, mission, system, 30)
+        record = fake_cli()
+        assert not any(mission in arg or "del *" in arg for arg in record["argv"])
+        assert record["argv"][-6:] == [
+            "--effort", "low", "--tools", "", "--append-system-prompt", system,
+        ]
+        assert record["stdin"] == mission
+
+    def test_claude_cli_timeout_propagates(self, fake_cli, tmp_path, monkeypatch):
+        monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
+        with pytest.raises(subprocess.TimeoutExpired):
+            Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 1)
+
+    @pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+    @pytest.mark.parametrize(("settings", "key"), [
+        *[({key: None}, key) for key in (
+            "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh",
+        )],
+        *[({"env": {key: ""}}, key) for key in (
+            "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "AWS_REGION", "GOOGLE_CLOUD_PROJECT",
+            "CLAUDE_CODE_USE_FOUNDRY", "OTHER_API_KEY", "OTHER_AUTH_TOKEN",
+        )],
+    ])
+    def test_claude_cli_refuses_auth_settings(self, fake_cli, tmp_path, name, settings, key):
+        root = Path.home() / ".claude"
+        root.mkdir()
+        (root / name).write_text(json.dumps(settings), encoding="utf-8")
+        assert _assert_claude_refused(tmp_path, fake_cli, name).endswith((key, f"({key})"))
+
+    @pytest.mark.parametrize("content", [b"{", b"\xff", b"[]", b'{"bad": NaN}', b'{"env": []}', None])
+    def test_claude_cli_refuses_invalid_or_unreadable_settings(self, fake_cli, tmp_path, content):
+        root = Path.home() / ".claude"
+        root.mkdir()
+        path = root / "settings.local.json"
+        if content is None:
+            path.mkdir()
+        else:
+            path.write_bytes(content)
+        _assert_claude_refused(tmp_path, fake_cli, path.name)
+
+    def test_claude_cli_checks_alternate_settings(self, fake_cli, tmp_path, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "alternate")
+        alternate = tmp_path / "alternate"
+        alternate.mkdir()
+        (alternate / "settings.json").write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+        _assert_claude_refused(tmp_path, fake_cli, "apiKeyHelper")
+
+    def test_claude_cli_accepts_safe_settings(self, fake_cli, tmp_path):
+        root = Path.home() / ".claude"
+        root.mkdir()
+        (root / "settings.json").write_text('{"env": {"TERM": "dumb"}}', encoding="utf-8")
+        (root / "settings.local.json").write_text("{}", encoding="utf-8")
+        assert Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.02, "")
+
+    @pytest.mark.parametrize("key", ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"])
+    def test_claude_cli_refuses_cloud_routing(self, fake_cli, tmp_path, monkeypatch, key):
+        monkeypatch.setenv(key, "")
+        _assert_claude_refused(tmp_path, fake_cli, key)
+
+    def test_claude_cli_environment_allow_list(self, fake_cli, tmp_path, monkeypatch):
+        blocked = {
+            "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "AWS_REGION",
+            "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS",
+            "OTHER_AUTH_TOKEN", "CLAUDE_CODE_USE_FOUNDRY", "UNLISTED_VARIABLE",
+        }
+        allowed = {
+            "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+            "TMPDIR", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+            "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "TZ", "COLORTERM",
+            "XDG_STATE_HOME",
+        }
+        for key in blocked:
+            monkeypatch.setenv(key, "fake-secret")
+        for key in allowed - {"HOME", "PATH"}:
+            monkeypatch.setenv(key, str(tmp_path) if key.endswith("_DIR") else "test-value")
+        Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        env = set(fake_cli()["env"])
+        assert env.isdisjoint(blocked)
+        assert allowed | {"HARNESS2_RUN_TOKEN"} <= env
+
+    def test_claude_cli_timeout_kills_child(self, fake_cli, monkeypatch):
+        monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
+        monkeypatch.setenv("FAKE_CLAUDE_CHILD", "1")
+        with pytest.raises(ProposerError, match="timeout after 1s"):
+            Proposer(_cli_spec(), attempts=1).call("mission", None, "label", timeout=1)
+
+        pid = fake_cli()["child_pid"]
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        pytest.fail(f"Claude CLI child {pid} survived the timeout")
+
+    @pytest.mark.parametrize("timeout", [False, True], ids=["normal-exit", "timeout"])
+    def test_claude_cli_kills_detached_child(
+        self, native_process_listing, fake_cli, tmp_path, monkeypatch, timeout
+    ):
+        _assert_claude_detached_child_killed(fake_cli, tmp_path, monkeypatch, timeout)
+
+    @pytest.mark.parametrize("timeout", [False, True], ids=["normal-exit", "timeout"])
+    def test_claude_cli_cleans_up_reported_detached_child(self, fake_cli, tmp_path, monkeypatch, timeout):
+        def marked_pids(token, remaining):
+            try:
+                record = fake_cli()
+                assert record["run_token"] == token
+                assert len(bytes.fromhex(token)) == 16
+                pid = record["child_pid"]
+                return [pid] if os.getsid(pid) == pid else []
+            except (FileNotFoundError, ProcessLookupError):
+                return []
+
+        monkeypatch.setattr(proposer_module, "_token_pids", marked_pids)
+        _assert_claude_detached_child_killed(fake_cli, tmp_path, monkeypatch, timeout)
+
+    def test_claude_cli_process_listing_filters_tokens_and_users(self, monkeypatch):
+        pid, uid = os.getpid(), os.geteuid()
+        key = "HARNESS2_RUN_TOKEN"
+        output = (
+            f"{pid} {uid} self {key}=run\n"
+            f"{pid + 1} {uid + 1} other-user {key}=run\n"
+            f"{pid + 2} {uid} this-run TERM=dumb {key}=run\n"
+            f"{pid + 3} {uid} other-run {key}=run-longer\n"
+            f"{pid + 4} {uid} no-token PREFIX_{key}=run\n"
+        )
+
+        def ps(argv, **kwargs):
+            assert argv == ["/bin/ps", "-axwwE", "-o", "pid=,uid=,command="]
+            assert kwargs["check"]
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+        monkeypatch.setattr(proposer_module.subprocess, "run", ps)
+        assert proposer_module._token_pids("run", 5) == [pid + 2]
+
+    def test_claude_cli_refuses_launch_without_process_inspection(self, fake_cli, tmp_path, monkeypatch):
+        def denied(*args, **kwargs):
+            raise PermissionError("ps blocked")
+
+        monkeypatch.setattr(proposer_module.subprocess, "run", denied)
+        monkeypatch.setattr(proposer_module, "_token_pids", _native_token_pids)
+        with pytest.raises(RuntimeError, match="could not inspect run processes"):
+            Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        with pytest.raises(FileNotFoundError):
+            fake_cli()
+
+    def test_claude_cli_fails_if_cleanup_cannot_be_verified(self, fake_cli, tmp_path, monkeypatch):
+        def inspect(token, remaining):
+            try:
+                fake_cli()
+            except FileNotFoundError:
+                return []
+            raise RuntimeError("process inspection failed after launch")
+
+        monkeypatch.setattr(proposer_module, "_token_pids", inspect)
+        with pytest.raises(RuntimeError, match="process inspection failed after launch"):
+            Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+
+
+def _assert_claude_refused(tmp_path, fake_cli, reason):
+    reply, cost, error = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+    assert (reply, cost) == ("", 0.0)
+    assert "subscription login" in error and reason in error
+    with pytest.raises(FileNotFoundError):
+        fake_cli()
+    return error
+
+
+_native_token_pids = proposer_module._token_pids
+
+
+def _assert_claude_detached_child_killed(fake_cli, tmp_path, monkeypatch, timeout):
+    marker = tmp_path / "heartbeat"
+    monkeypatch.setenv("FAKE_CLAUDE_DETACHED", str(marker))
+    proposer = Proposer(_cli_spec())
+    try:
+        if timeout:
+            monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
+            with pytest.raises(subprocess.TimeoutExpired):
+                proposer._claude_cli(tmp_path, "mission", "", 2)
+        else:
+            assert proposer._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.02, "")
+        pid = fake_cli()["child_pid"]
+        size = marker.stat().st_size
+        assert size > 0
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                assert marker.stat().st_size == size
+                return
+            time.sleep(0.02)
+        pytest.fail(f"Detached Claude CLI child {pid} survived cleanup")
+    finally:
+        try:
+            pid = fake_cli()["child_pid"]
+            if os.getsid(pid) == pid:
+                os.kill(pid, signal.SIGKILL)
+        except (FileNotFoundError, ProcessLookupError):
+            pass
 
 
 class TestHelperFunctions:

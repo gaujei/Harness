@@ -68,6 +68,7 @@ class ChannelSpec:
         effort: Reasoning effort level ("low", "medium", "high").
         steps: Maximum reasoning steps.
         timeout: Timeout in seconds.
+        skip_permissions: Whether Claude CLI skips its permission checks.
 
     Raises:
         ValueError: If `kind` is not a supported channel.
@@ -78,6 +79,7 @@ class ChannelSpec:
     effort: str = "high"
     steps: int = 120
     timeout: int = 3600
+    skip_permissions: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in CHANNELS:

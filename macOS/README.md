@@ -4,13 +4,14 @@
 
 - 模型服務：LM Studio 的 OpenAI 相容端點（預設 `http://127.0.0.1:1234/v1`）
 - 執行器：OpenCode（`opencode run`），在 macOS 沙盒（`sandbox-exec`）內執行，寫入範圍限制在工作目錄
+- 提案後端另支援 `ChannelSpec(kind="claude_cli", model="claude-sonnet-4-20250514")`，使用 PATH 上的 `claude`，僅支援 Claude 訂閱登入。若使用者設定含有 API 金鑰輔助程式、API 金鑰或其他驗證設定，後端會拒絕啟動。子程序只會繼承允許清單中的環境變數。執行時透過 `--model` 傳入 `ChannelSpec.model`。預設停用內建工具，並保留 Claude CLI 的權限檢查。設定 `skip_permissions=True` 可啟用工具並略過權限檢查，稽核檔會記錄此設定。
 - 可執行的範圍：內建的 `demo` 任務（帳本加總）與 JobBench（`jb`），都走 `run → judge → report` 流程
 
 `jb` 需要另外準備資料集與官方評審程式（本 repo 不附，見下方 JobBench 說明），真實執行要加 `--allow-real-run`。`wb`、`lab` 在 macOS 不執行，見「已知限制」。
 
 ## 需求
 
-- macOS（沙盒依賴 `/usr/bin/sandbox-exec`；在其他系統上，proposer 會拒絕執行，不會無沙盒地跑）
+- macOS（OpenCode 提案後端需要 `/usr/bin/sandbox-exec`）
 - Python 3.12 或 3.13
 - [LM Studio](https://lmstudio.ai/)，已下載並載入一個模型
 - [OpenCode](https://opencode.ai/)（本專案以 v2.4.1 測試）
@@ -161,7 +162,7 @@ PYTHONPATH="$PWD/.venv/lib/python3.13/site-packages" python3.13 -m pytest -q
 - **跨機接頭（`harness2/mesh/`）** 是草稿，沒有任何 `harness2` 指令使用它，也沒有對真實後端驗收。
 - **`switch`、`unload`** 已停用（手動載入/卸載模型的功能不啟用）。`status` 的模型列表直接向 LM Studio 查詢。
 - **OpenCode 不要裝在家目錄下**，除非它是單一執行檔：proposer 的沙盒讀不到家目錄，啟動器要讀旁邊的檔就會啟動失敗。
-- **沙盒只支援 macOS**：`sandbox-exec` 在其他系統不存在，proposer 會拒絕執行。
+- **OpenCode 沙盒只支援 macOS**：OpenCode 提案後端需要 `sandbox-exec` 才能執行。
 - **Windows** 目錄 `git/win` 有自己的移植，本 README 只描述 macOS 版。
 
 ## 專案結構

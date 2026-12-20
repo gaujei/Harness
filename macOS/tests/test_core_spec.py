@@ -70,6 +70,11 @@ class TestChannelSpec:
         assert spec.effort == "high"
         assert spec.steps == 120
         assert spec.timeout == 3600
+        assert spec.skip_permissions is False
+
+    def test_claude_cli_can_opt_in_to_skipping_permissions(self):
+        spec = ChannelSpec(kind="claude_cli", model="test-model", skip_permissions=True)
+        assert spec.skip_permissions is True
 
     def test_channel_spec_invalid_kind(self):
         """ChannelSpec should raise ValueError for invalid kind."""

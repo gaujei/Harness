@@ -18,9 +18,11 @@ macOS adaptation notes:
     - Fully ported from upstream (Google LLC).
     - `ChannelSpec` imported from `spec.py` (CORE-SPEC-01).
     - Google Cloud Vertex API calls removed; not supported on macOS (upstream-only).
-    - `_claude_cli()` raises NotImplementedError; only the `opencode` channel runs (PR-07).
     - Helper functions (_parse_json, _opencode_stdout, _call_fingerprint) fully ported.
 
+Claude CLI reads the mission from stdin and returns a JSON result. It uses the
+user's subscription login, with built-in tools disabled by default and an
+allow-listed environment.
 OpenCode reads output/answer.md or the final message. The prompt is passed as the final
 argv element, not on stdin, and empty replies raise an error.
 """
@@ -30,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import signal
 import secrets
@@ -48,6 +51,15 @@ from . import opencode_server, sandbox
 from .spec import ChannelSpec
 
 SYSTEM_ARG_MAX = 120_000
+_CLI_SYSTEM_HINT = "Follow the SYSTEM INSTRUCTIONS block at the top of the message."
+_CLAUDE_ENV_EXTRA = (
+    "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "TERM", "TMPDIR",
+    "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE",
+)
+_CLAUDE_AUTH_KEYS = ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh")
+_CLAUDE_AUTH_PREFIXES = ("ANTHROPIC_", "OPENAI_", "AWS_", "GOOGLE_", "CLAUDE_CODE_USE_")
+_RUN_TOKEN = "HARNESS2_RUN_TOKEN"
 
 # macOS adaptation: concurrency control (no external config dependency)
 MAX_CONCURRENCY = 4  # Default; can be overridden via environment variable
@@ -66,22 +78,126 @@ def _obj(d: dict, key: str) -> dict:
     return v if isinstance(v, dict) else {}
 
 
-def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], wall: float):
-    """`subprocess.run` that also stops everything the run started, the server included."""
-    p = subprocess.Popen(
-        argv, cwd=cwd, env=env, text=True, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-    )
+def _token_pids(token: str, timeout: float) -> list[int]:
+    """Find this user's processes carrying the launch token."""
     try:
-        out, err = p.communicate(timeout=wall)
+        listing = subprocess.run(
+            ["/bin/ps", "-axwwE", "-o", "pid=,uid=,command="],
+            env={"LC_ALL": "C"}, capture_output=True, text=True, errors="replace",
+            check=True, timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"could not inspect run processes with ps: {exc}") from exc
+    marker = f"{_RUN_TOKEN}={token}"
+    own_pid, own_uid = os.getpid(), os.geteuid()
+    found = []
+    for line in listing.stdout.splitlines():
+        fields = line.split(maxsplit=2)
+        if len(fields) == 3 and marker in fields[2].split():
+            pid, uid = map(int, fields[:2])
+            if pid > 0 and pid != own_pid and uid == own_uid:
+                found.append(pid)
+    return found
+
+
+def _kill_token_leftovers(cwd: Path, token: str) -> None:
+    deadline = time.monotonic() + 10.0
+    found = []
+    while (remaining := deadline - time.monotonic()) > 0:
+        found = _token_pids(token, remaining)
+        if not found:
+            return
+        denied = []
+        for sig in (signal.SIGSTOP, signal.SIGKILL):
+            for pid in found:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    if sig == signal.SIGKILL:
+                        denied.append(pid)
+        if denied:
+            raise RuntimeError(f"processes of the run in {cwd} could not be stopped: {denied}")
+        time.sleep(0.05)
+    raise RuntimeError(f"processes of the run in {cwd} could not be stopped: {found}")
+
+
+def _run_contained(
+    argv: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    wall: float,
+    *,
+    input: str | None = None,
+    sandboxed: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run in a new session and clean up its process group and marked descendants."""
+    stdin = subprocess.DEVNULL if input is None else subprocess.PIPE
+    encoding = {} if input is None else {"encoding": "utf-8", "errors": "replace"}
+    token = secrets.token_hex(16)
+    child_env = {**env, _RUN_TOKEN: token}
+    if not sandboxed:
+        # Refuse an unsandboxed launch when descendant inspection is unavailable.
+        _token_pids(token, 10.0)
+    try:
+        with subprocess.Popen(
+            argv, cwd=cwd, env=child_env, text=True, stdin=stdin,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+            **encoding,
+        ) as p:
+            try:
+                out, err = p.communicate(input=input, timeout=wall)
+            finally:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                if sandboxed:
+                    sandbox.kill_leftovers(cwd)
     finally:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass  # already gone
-        sandbox.kill_leftovers(cwd)
-        p.wait()
+        _kill_token_leftovers(cwd, token)
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+def _claude_subscription_error(cwd: Path, env: dict[str, str]) -> str:
+    for key in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+        if key in os.environ:
+            return f"Claude CLI requires subscription login: {key} is set"
+
+    try:
+        roots = [Path.home() / ".claude"]
+    except RuntimeError:
+        return "Claude CLI requires subscription login: could not determine the home directory"
+    if alternate := env.get("CLAUDE_CONFIG_DIR"):
+        roots.append(cwd / alternate)
+    for root in dict.fromkeys(roots):
+        for name in ("settings.json", "settings.local.json"):
+            path = root / name
+            prefix = f"Claude CLI requires subscription login: {path}"
+            try:
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8") as f:
+                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        return f"{prefix} is not a regular settings file"
+                    settings = json.load(f, parse_constant=_reject_json_constant)
+            except FileNotFoundError:
+                if path.is_symlink():
+                    return f"{prefix} could not be read"
+                continue
+            except OSError:
+                return f"{prefix} could not be read"
+            except (ValueError, RecursionError):
+                return f"{prefix} contains invalid JSON"
+            if not isinstance(settings, dict):
+                return f"{prefix} must contain a JSON object"
+            for key in _CLAUDE_AUTH_KEYS:
+                if key in settings:
+                    return f"{prefix} contains {key}"
+            overrides = settings.get("env", {})
+            if not isinstance(overrides, dict):
+                return f"{prefix} must contain a JSON object for env"
+            for key in overrides:
+                if key.startswith(_CLAUDE_AUTH_PREFIXES) or key.endswith(("_API_KEY", "_AUTH_TOKEN")):
+                    return f"{prefix} contains a credential or provider override in env ({key})"
+    return ""
 
 
 def _read_answer(cwd: Path) -> str:
@@ -180,10 +296,16 @@ class Proposer:
         macOS adaptation: returns a scrubbed host environment, keeping only
         provider-specific keys for the current model.  No Google Cloud or
         Vertex variables are injected (upstream-only settings are not carried over).
+        Claude CLI uses the user's subscription login with provider overrides removed.
 
         ``project`` and ``region`` fields are kept for API compatibility with
         the upstream dataclass signature, but are **unused on macOS**.
         """
+        if self.spec.kind == "claude_cli":
+            host = dict(os.environ)
+            env = sandbox.scrub_env(host)
+            env.update({key: host[key] for key in _CLAUDE_ENV_EXTRA if key in host})
+            return env
         return config.scrub_env(keep=config.provider_keys(self.spec.model))
 
     def call(
@@ -202,12 +324,17 @@ class Proposer:
         `harvest` names a subpath of the session's working directory to copy out before that
         directory is destroyed -- e.g. "context/harness", which is how an edited tree comes back.
         """
-        if self.spec.kind != "opencode":
-            raise NotImplementedError(
-                "claude_cli is not supported on the local adapter"
-            )
-
         cache_key = _call_fingerprint(label, mission, system, context_dir)
+        backend = self._opencode
+        if self.spec.kind == "claude_cli":
+            backend = self._claude_cli
+            settings = json.dumps(
+                (
+                    cache_key, self.spec.kind, self.spec.model, self.spec.effort,
+                    self.spec.skip_permissions,
+                )
+            )
+            cache_key = hashlib.sha256(settings.encode()).hexdigest()[:16]
         cached = self._cached(label, cache_key, require_workspace=bool(harvest))
         if cached is not None:
             self._calls.append(cached)
@@ -226,8 +353,9 @@ class Proposer:
                 if context_dir and Path(context_dir).is_dir():
                     shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
                 with _SEM if _SEM is not None else contextlib.nullcontext():
-                    text, cost, err = self._opencode(tmp, mission, system, wall)
-                spent_usd += cost
+                    text, cost, err = backend(tmp, mission, system, wall)
+                if math.isfinite(cost) and cost >= 0:
+                    spent_usd += min(cost, 1e6)
                 if not text.strip():
                     last = err or "empty reply"
                     continue
@@ -312,8 +440,61 @@ class Proposer:
     def _claude_cli(
         self, cwd: Path, mission: str, system: str, wall: int
     ) -> tuple[str, float, str]:
-        """Not supported on macOS; only OpenCode runs. Raises NotImplementedError."""
-        raise NotImplementedError("_claude_cli is stubbed on macOS")
+        """Run Claude CLI once and return (text, cost_usd, err).
+
+        Let subprocess.TimeoutExpired propagate to call().
+        """
+        env = self.env()
+        if error := _claude_subscription_error(cwd, env):
+            return "", 0.0, error
+        cmd = [
+            _claude_path(), "-p", "--output-format", "json",
+            "--model", self.spec.model, "--effort", self.spec.effort,
+        ]
+        if self.spec.skip_permissions:
+            cmd.insert(1, "--dangerously-skip-permissions")
+        else:
+            cmd += ["--tools", ""]
+        stdin = mission
+        if system:
+            if len(system.encode("utf-8")) > SYSTEM_ARG_MAX:
+                stdin = f"# SYSTEM INSTRUCTIONS\n\n{system}\n\n# END\n\n{mission}"
+                cmd += ["--append-system-prompt", _CLI_SYSTEM_HINT]
+            else:
+                cmd += ["--append-system-prompt", system]
+
+        p = _run_contained(cmd, cwd, env, wall, input=stdin, sandboxed=False)
+        try:
+            payload = json.loads(p.stdout, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            payload = None
+
+        cost = 0.0
+        if isinstance(payload, dict):
+            raw_cost = payload.get("total_cost_usd")
+            if type(raw_cost) in (int, float):
+                with contextlib.suppress(OverflowError):
+                    amount = float(raw_cost)
+                    if math.isfinite(amount) and amount >= 0:
+                        cost = amount
+
+        if p.returncode != 0:
+            return "", cost, f"rc={p.returncode}: {p.stderr[-300:]}"
+        if not isinstance(payload, dict):
+            return "", cost, "not a JSON reply"
+
+        text = payload.get("result")
+        if not isinstance(text, str) or not text.strip():
+            text = payload.get("text")
+        subtype = payload.get("subtype")
+        success_subtype = subtype in (None, "success")
+        if not success_subtype or payload.get("is_error"):
+            cause = "is_error" if success_subtype else subtype
+            detail = f" {text[:200]}" if isinstance(text, str) and text.strip() else ""
+            return "", cost, f"CLI error: {cause}{detail}"
+        if not isinstance(text, str) or not text.strip():
+            return "", cost, "CLI error: missing or invalid reply text"
+        return text, cost, ""
 
     def _opencode(self, cwd: Path, mission: str, system: str, wall: int) -> tuple[str, float, str]:
         """Execute a non-interactive OpenCode session and parse the reply.
@@ -471,12 +652,22 @@ class Proposer:
                     "wall_s": r.wall_s,
                     "cost_usd": r.cost_usd,
                     "error": r.error,
+                    "skip_permissions": self.spec.skip_permissions,
                 },
                 indent=2,
             ),
             encoding="utf-8",
         )
         r.audit = p["response"]
+
+
+def _reject_json_constant(constant: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {constant}")
+
+
+def _claude_path() -> str:
+    """Resolve the Claude CLI executable on PATH."""
+    return shutil.which("claude") or "claude"
 
 
 def _drop_workspace(paths: dict[str, Path] | None) -> None:
