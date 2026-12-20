@@ -79,8 +79,8 @@ def _by_name(doc):
 
 def test_values_are_exact_integers():
     m = _by_name(_doc())
-    assert m["pass_num"]["points"][0]["value"] == 5
-    assert m["pass_den"]["points"][0]["value"] == 9
+    assert m["pass_num"]["points"][0]["value"] == 5000
+    assert m["pass_den"]["points"][0]["value"] == 9000
     # 5/9 rounded down at 1e6
     assert m["pass_rate"]["points"][0]["value"] == 555555
     assert m["pass_rate"]["scale"] == 1_000_000 and m["pass_rate"]["source"] == "derived"
@@ -431,3 +431,32 @@ def test_wall_ms_is_one_sample_for_the_whole_sweep():
 def test_the_documents_build_makes_pass_the_privacy_check():
     M.validate(_doc())
     M.validate(_doc(seed=7, pool_policy="shared", base_harness_fp="a" * 32))
+
+
+def test_fractional_scores_are_kept_to_a_thousandth():
+    rows = [_row("t/one", 7.5, 10.0), _row("t/two", 0.9, 1.0), _row("t/three", 2.0005, 3.0)]
+    m = _by_name(_doc(rows=rows))
+    for name, value in (("pass_num", 10401), ("pass_den", 14000)):  # 2.0005 rounds half up to 2001
+        assert m[name]["points"][0]["value"] == value
+        assert (m[name]["unit"], m[name]["scale"], m[name]["method_id"]) == ("score", 1000, "h2.judge.v2")
+    assert m["pass_rate"]["points"][0]["value"] == 10401 * 1_000_000 // 14000
+    assert m["pass_rate"]["method_id"] == "h2.judge.v2"
+    assert m["all_pass_tasks"]["method_id"] == "h2.judge.v1"
+
+
+def test_ungraded_tasks_are_counted_and_left_out_of_the_scores():
+    rows = [_row("t/one", 1, 2), _row("t/two", None, None), _row("t/three", None, None)]
+    m = _by_name(_doc(rows=rows))
+    u = m["ungraded_tasks"]
+    assert (u["points"][0]["value"], u["unit"], u["direction"], u["scale"]) == (2, "count", "lower_better", 1)
+    assert (u["sample_size"], u["source"]) == (3, "derived")
+    assert m["pass_num"]["sample_size"] == 1 and m["pass_den"]["points"][0]["value"] == 2000
+
+
+def test_a_fully_graded_run_reports_zero_ungraded_tasks():
+    assert _by_name(_doc())["ungraded_tasks"]["points"][0]["value"] == 0
+
+
+def test_a_run_where_nothing_was_graded_still_reports_the_count():
+    m = _by_name(_doc(rows=[_row("t/one", None, None)]))
+    assert m["ungraded_tasks"]["points"][0]["value"] == 1 and "pass_num" not in m

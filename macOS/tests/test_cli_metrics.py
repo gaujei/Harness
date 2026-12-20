@@ -64,7 +64,7 @@ def test_writes_one_file_per_mode_counting_tasks(judged, tmp_path, capsys):
         assert doc["conditions"]["domain"] != "unknown"  # read from the summaries
         # 2 tasks in this mode: the number of tasks, not of rows across modes
         assert m["pass_num"]["sample_size"] == 2
-        assert m["pass_num"]["points"][0]["value"] == 2
+        assert m["pass_num"]["points"][0]["value"] == 2000
         assert m["cost_usd_micro"]["sample_size"] == 2
         assert m["rollouts_r"]["points"][0]["value"] > 0
         assert "wall_ms" not in m  # the sweep covered both modes: no per-mode wall time
