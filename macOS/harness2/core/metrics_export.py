@@ -592,8 +592,11 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
     return target
 
 
-def _own_file_age(path: Path) -> int | None:
-    """Modification time of a metrics file this module wrote; None for anything else."""
+def _own_file_age(path: Path) -> tuple[int, int] | None:
+    """(`created_at`, modification time) of a metrics file this module wrote; else None.
+
+    The time written inside the file comes first: copying or syncing a folder resets the other.
+    """
     prefix, suffix = f"{MODULE_ID}.", ".metrics.json"
     name = path.name
     if not (name.startswith(prefix) and name.endswith(suffix)):
@@ -609,15 +612,35 @@ def _own_file_age(path: Path) -> int | None:
         return None
     if not isinstance(doc, dict) or doc.get("module_id") != MODULE_ID:
         return None
-    return info.st_mtime_ns
+    created = doc.get("created_at")
+    return (created if _is_int(created) else 0), info.st_mtime_ns
+
+
+def _mount_root(path: Path) -> Path:
+    while not os.path.ismount(path):
+        path = path.parent
+    return path
+
+
+def _trash_for(directory: Path) -> Path:
+    """The Trash on the same volume as `directory`: files can only be moved within a volume."""
+    home_trash = Path.home() / ".Trash"
+    if home_trash.is_dir() and home_trash.stat().st_dev == directory.stat().st_dev:
+        return home_trash
+    if directory.stat().st_dev == Path.home().stat().st_dev:
+        raise NotADirectoryError("there is no Trash folder in the home folder")
+    trash = _mount_root(directory) / ".Trashes" / str(os.getuid())
+    trash.mkdir(mode=0o700, parents=True, exist_ok=True)  # OSError when the volume has no Trash
+    return trash
 
 
 def trim(directory: Path | str, keep: int | None = None, protect: Sequence[Path] = ()) -> list[Path]:
     """Keep the newest `keep` (default KEEP_FILES) metrics files; move older ones to the Trash.
 
     Only files this module wrote are looked at. Files in `protect` always stay and count toward
-    `keep`. Nothing is deleted: the old files go into a new folder in the Trash, and OSError
-    is raised when that cannot be done. Returns the former paths of the files moved.
+    `keep`. Nothing is deleted: the old files go into a new folder in the Trash of their volume.
+    OSError, saying how many were moved, is raised when not all could be. Returns the former
+    paths of the files moved.
     """
     keep = KEEP_FILES if keep is None else keep
     directory = Path(directory).expanduser().resolve()
@@ -627,9 +650,7 @@ def trim(directory: Path | str, keep: int | None = None, protect: Sequence[Path]
     old = sorted((f for f in found if f[2] not in protected), reverse=True)[room:]
     if not old:
         return []
-    trash = Path.home() / ".Trash"
-    if not trash.is_dir():
-        raise NotADirectoryError("there is no Trash folder in the home folder")
+    trash = _trash_for(directory)
     # a new folder each time, so nothing already in the Trash can be replaced
     bin_dir = Path(tempfile.mkdtemp(prefix="harness2-metrics-", dir=trash))
     moved: list[Path] = []
@@ -638,5 +659,10 @@ def trim(directory: Path | str, keep: int | None = None, protect: Sequence[Path]
             os.rename(path, bin_dir / name)
         except FileNotFoundError:
             continue  # someone else already took it away
+        except OSError as exc:
+            if not moved:
+                with contextlib.suppress(OSError):
+                    bin_dir.rmdir()  # ours and empty
+            raise OSError(f"moved {len(moved)} of {len(old)}: {type(exc).__name__}: {exc}") from exc
         moved.append(path)
     return moved

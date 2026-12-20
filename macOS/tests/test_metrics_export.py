@@ -630,3 +630,49 @@ def test_trim_leaves_oversized_and_deeply_nested_files(tmp_path, trash):
         os.utime(path, (1, 1))
     assert M.trim(out, keep=1) == []
     assert big.is_file() and deep.is_file()
+
+
+def test_trim_goes_by_the_time_inside_the_file_not_the_file_time(tmp_path, trash):
+    out = tmp_path / "out"
+    out.mkdir()
+    for n, created in ((1, 300), (2, 100), (3, 200)):
+        path = out / f"harness2.c{n}.metrics.json"
+        path.write_text(json.dumps({"module_id": "harness2", "created_at": created}), encoding="utf-8")
+        os.utime(path, (1_000_000 + n, 1_000_000 + n))
+    assert [p.name for p in M.trim(out, keep=2)] == ["harness2.c2.metrics.json"]
+
+
+@pytest.mark.parametrize("fail_at,left_in_trash", [(1, 0), (2, 1)])
+def test_trim_reports_a_move_that_failed_part_way(tmp_path, trash, monkeypatch, fail_at, left_in_trash):
+    _old_files(tmp_path / "out", 3)
+    real, calls = os.rename, []
+
+    def rename(src, dst):
+        calls.append(src)
+        if len(calls) == fail_at:
+            raise OSError("cross-device link")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+    with pytest.raises(OSError, match=f"moved {left_in_trash} of 2"):
+        M.trim(tmp_path / "out", keep=1)
+    assert len(_trashed(trash)) == left_in_trash
+    assert len(list(trash.iterdir())) == left_in_trash  # no empty folder is left behind
+
+
+def test_files_on_another_volume_go_to_that_volumes_trash(tmp_path, trash, monkeypatch):
+    volume = tmp_path / "volume"
+    (volume / "out").mkdir(parents=True)
+    real = M.Path.stat
+
+    def stat(self, *args, **kwargs):
+        info = real(self, *args, **kwargs)
+        if self == volume or volume in self.parents:
+            fields = list(info)
+            fields[2] = info.st_dev + 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(M.Path, "stat", stat)
+    monkeypatch.setattr(M, "_mount_root", lambda path: volume)
+    assert M._trash_for(volume / "out") == volume / ".Trashes" / str(os.getuid())

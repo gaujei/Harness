@@ -36,6 +36,14 @@ _FAKE_OPENCODE_PATH = str(Path(__file__).parent / "fixtures" / "fake_opencode.py
 
 
 @pytest.fixture(autouse=True)
+def _own_home(monkeypatch, tmp_path_factory):
+    """Exports move old files to `~/.Trash`: no test may reach the developer's real one."""
+    home = tmp_path_factory.mktemp("home")
+    (home / ".Trash").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+
+@pytest.fixture(autouse=True)
 def _remove_staged_trees(monkeypatch):
     """materialise() hands its staging folder to the caller, so here the tests remove it."""
     import shutil

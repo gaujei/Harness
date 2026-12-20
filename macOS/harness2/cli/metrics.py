@@ -333,7 +333,7 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
     try:
         moved = metrics_export.trim(args.metrics_dir, protect=written)
     except OSError as exc:
-        print(f"old metrics files were not moved: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"not all old metrics files were moved: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 0
     if moved:
         print(f"moved {len(moved)} old metrics files to the Trash", file=sys.stderr)

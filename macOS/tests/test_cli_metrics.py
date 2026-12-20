@@ -534,5 +534,5 @@ def test_export_still_succeeds_when_old_files_cannot_be_moved(judged, tmp_path, 
     monkeypatch.setattr(metrics_export, "KEEP_FILES", 2)
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "a")) == 0
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "b")) == 0
-    assert "old metrics files were not moved" in capsys.readouterr().err
+    assert "not all old metrics files were moved" in capsys.readouterr().err
     assert len(list((tmp_path / "metrics").iterdir())) == 4
