@@ -1,0 +1,26 @@
+# rule-name<TAB>path-glob<TAB>reason
+# Paths are relative to the Git repository root.
+api-token	macOS/tests/test_push_scan.py	Fake tokens exercise token detection and masking.
+email	macOS/tests/test_push_scan.py	Example addresses exercise detection, masking, and diff filtering.
+home-path	macOS/tests/test_push_scan.py	Example paths exercise Unix and Windows home directory detection.
+private-key	macOS/tests/test_push_scan.py	Example header lines exercise detection with and without a key type.
+private-ip	macOS/tests/test_push_scan.py	Example LAN addresses exercise detection and allowlist rule matching.
+secret-assignment	macOS/tests/test_push_scan.py	Fake values exercise quoted and unquoted assignment detection.
+secret-assignment	macOS/harness2/benchmarks/openai_relay.py	Random token generated at run time, not a literal secret.
+secret-assignment	macOS/harness2/core/proposer.py	Random run token generated at run time, not a literal secret.
+home-path	macOS/harness2/platform/deps.py	Docstring example of home-path scrubbing (/Users/ab).
+secret-assignment	macOS/tests/fixtures/job-bench-eval/judge.py.txt	Vendored judge source reading keys from arguments or environment, no literal.
+email	macOS/tests/test_check_external.py	Fake user:pw URL for URL-credential masking test.
+home-path	macOS/tests/test_check_json_uninstall.py	Fake /Users/ab paths for home scrubbing tests.
+email	macOS/tests/test_check_json_uninstall.py	Fake bob:hunter2 URL for credential masking test.
+secret-assignment	macOS/tests/test_jb_hostile_output.py	Test marker string, not a secret.
+secret-assignment	macOS/tests/test_jb_opencode_runner.py	Variable named secret holding a temp path.
+secret-assignment	macOS/tests/test_jb_score.py	Variable named secret holding a temp path.
+secret-assignment	macOS/tests/test_jobbench_runner_adapter.py	Variable named secret holding a temp path.
+private-ip	macOS/tests/test_lmstudio_queue.py	Fake LAN address for URL-validation test.
+email	macOS/tests/test_metrics_export.py	Fake addresses that the metrics export must refuse.
+private-ip	macOS/tests/test_metrics_export.py	Fake LAN addresses that the metrics export must refuse.
+api-token	macOS/tests/test_metrics_export.py	Fake tokens that the metrics export must refuse.
+home-path	macOS/tests/test_metrics_export.py	Fake home paths that the metrics export must refuse.
+home-path	macOS/tests/test_opencode_isolation.py	Fake HOME value in an environment-scrub test.
+secret-assignment	macOS/tests/test_solver_sandbox.py	Probe value for a sandbox environment test.
