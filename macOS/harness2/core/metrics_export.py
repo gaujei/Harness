@@ -25,6 +25,7 @@ file (files are only added) and a directory inside a git checkout.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -520,6 +521,19 @@ def _inside_git_checkout(path: Path) -> bool:
     return False
 
 
+def _refuse_git_checkout(directory: Path) -> None:
+    # GIT_DIR and GIT_WORK_TREE can make any folder a work tree, through git settings that are
+    # easy to read wrongly; rather than guess which folder they mean, refuse while they are set.
+    named = [name for name in ("GIT_DIR", "GIT_WORK_TREE") if os.environ.get(name)]
+    if named:
+        raise ValueError(
+            f"metrics files must not be written inside a git checkout, and {' and '.join(named)} "
+            "can make any folder one; unset and run again"
+        )
+    if _inside_git_checkout(directory):
+        raise ValueError("metrics files must not be written inside a git checkout")
+
+
 def target_path(out_dir: Path | str, run_id: str) -> Path:
     """The file `write` would create for `run_id` in `out_dir` (nothing is created)."""
     if not _RUN_ID.fullmatch(run_id):
@@ -534,11 +548,20 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
     """
     validate(doc)
     directory = Path(out_dir).expanduser().resolve()
-    if _inside_git_checkout(directory):
-        raise ValueError("metrics files must not be written inside a git checkout")
+    _refuse_git_checkout(directory)
     if not directory.parent.is_dir():
         raise ValueError(f"parent folder of the metrics directory does not exist: {directory.parent.name}")
+    made = None if directory.exists() else directory
     directory.mkdir(exist_ok=True)
+    # Check again: the folder may have been swapped for a link, or become a checkout, meanwhile.
+    try:
+        directory = directory.resolve()
+        _refuse_git_checkout(directory)
+    except (ValueError, OSError):
+        if made is not None:
+            with contextlib.suppress(OSError):  # the refusal, not the tidying, is the message
+                made.rmdir()
+        raise
     target = target_path(directory, doc["run_id"])
     text = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
     data = text.encode("utf-8")

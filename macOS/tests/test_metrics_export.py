@@ -460,3 +460,70 @@ def test_a_fully_graded_run_reports_zero_ungraded_tasks():
 def test_a_run_where_nothing_was_graded_still_reports_the_count():
     m = _by_name(_doc(rows=[_row("t/one", None, None)]))
     assert m["ungraded_tasks"]["points"][0]["value"] == 1 and "pass_num" not in m
+
+
+@pytest.fixture
+def no_git_env(monkeypatch):
+    for name in ("GIT_DIR", "GIT_WORK_TREE"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_WORK_TREE"])
+@pytest.mark.parametrize("value", ["{tmp}/elsewhere", "relative/path", ".git"])
+def test_write_refuses_while_git_variables_name_a_repository(tmp_path, no_git_env, name, value):
+    no_git_env.setenv(name, value.format(tmp=tmp_path))
+    with pytest.raises(ValueError, match=f"git checkout.*{name}"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()
+
+
+def test_empty_git_variables_do_not_block_writing(tmp_path, no_git_env):
+    no_git_env.setenv("GIT_DIR", "")
+    no_git_env.setenv("GIT_WORK_TREE", "")
+    assert M.write(tmp_path / "out", _doc()).is_file()
+
+
+def test_write_checks_again_after_creating_the_folder(tmp_path, no_git_env):
+    real_mkdir = M.Path.mkdir
+
+    def mkdir_then_init(self, *a, **k):
+        real_mkdir(self, *a, **k)
+        if self.name == "out":
+            real_mkdir(self.parent / ".git")  # someone runs git init in between
+
+    no_git_env.setattr(M.Path, "mkdir", mkdir_then_init)
+    with pytest.raises(ValueError, match="git checkout"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()
+
+
+def test_an_unreadable_second_check_leaves_no_new_folder(tmp_path, no_git_env):
+    real, calls = M._refuse_git_checkout, []
+
+    def fail_second(directory):
+        calls.append(directory)
+        if len(calls) == 2:
+            raise OSError("cannot look")
+        real(directory)
+
+    no_git_env.setattr(M, "_refuse_git_checkout", fail_second)
+    with pytest.raises(OSError, match="cannot look"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_folder_that_was_already_there_is_never_removed(tmp_path, no_git_env):
+    (tmp_path / "out").mkdir()
+    real, calls = M._refuse_git_checkout, []
+
+    def fail_second(directory):
+        calls.append(directory)
+        if len(calls) == 2:
+            raise ValueError("git checkout")
+        real(directory)
+
+    no_git_env.setattr(M, "_refuse_git_checkout", fail_second)
+    with pytest.raises(ValueError):
+        M.write(tmp_path / "out", _doc())
+    assert (tmp_path / "out").is_dir()
