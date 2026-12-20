@@ -75,11 +75,46 @@ def provider_block(base_url: str, model_ids: Iterable[str]) -> dict:
     }
 
 
-def sandbox_config(cwd: Path | str, base_url: str, model_ids: Iterable[str]) -> str:
+def private_dirs(work: Path | str) -> dict[str, str]:
+    """HOME and the XDG folders for one run, all inside its own working folder."""
+    work = Path(work)
+    names = {
+        "HOME": ".home",
+        "XDG_CONFIG_HOME": ".occonfig",
+        "XDG_CACHE_HOME": ".occache",
+        "XDG_DATA_HOME": ".ocdata",
+        "XDG_STATE_HOME": ".ocstate",
+    }
+    for folder in names.values():
+        (work / folder).mkdir(parents=True, exist_ok=True)
+    (work / ".occonfig" / "opencode").mkdir(exist_ok=True)  # exists before writing is locked
+    return {variable: str(work / folder) for variable, folder in names.items()}
+
+
+def provider_lock(model: str) -> dict:
+    """Config keys that allow only the provider of `model` (provider/id).
+
+    One layer only: OpenCode lets an earlier config file or a plugin override this, so callers
+    must also keep such files out of the model's reach.
+
+    Without them OpenCode may fall back to another provider it has a login for, a paid one
+    included, when the model is not found or for side tasks such as titles. No model means no
+    provider at all.
+    """
+    provider, _, model_id = model.partition("/")
+    if not (provider and model_id):
+        return {"enabled_providers": []}
+    return {"enabled_providers": [provider], "model": model, "small_model": model}
+
+
+def sandbox_config(
+    cwd: Path | str, base_url: str, model_ids: Iterable[str], *, model: str | None = None
+) -> str:
     """The full `OPENCODE_CONFIG_CONTENT` value for one proposer session."""
     return json.dumps(
         {
             "$schema": SCHEMA_URL,
+            **(provider_lock(f"lmstudio/{model}") if model else {"enabled_providers": ["lmstudio"]}),
             "provider": provider_block(base_url, model_ids),
             "permission": permission_block(cwd),
         }
@@ -127,9 +162,24 @@ def os_profile(work: Path | str) -> str:
     )
 
 
+def _owner_opencode_dirs() -> list[Path]:
+    """Where the owner's own OpenCode keeps settings, logins and state (not the run's copies)."""
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)  # not $HOME, which a caller may have changed
+    return [home / part / "opencode" for part in (".config", ".local/share", ".local/state", ".cache")]
+
+
 def os_wrap_argv(argv: list[str], work: Path | str) -> list[str]:
-    """Prefix `argv` with `sandbox-exec -p <profile>`. Refuses if sandbox-exec is missing."""
-    return _sandboxed(argv, os_profile(work))
+    """Prefix `argv` with `sandbox-exec -p <profile>`. Refuses if sandbox-exec is missing.
+
+    On top of `os_profile`: the model cannot write the run's OpenCode settings (`.home`,
+    `.occonfig`), where a config or plugin would undo `provider_lock`, and nothing in the run can
+    read the owner's own OpenCode folders, which hold the paid logins.
+    """
+    root = Path(work).resolve()
+    locked = " ".join(f"(subpath {_quote(root / name)})" for name in (".home", ".occonfig"))
+    hidden = " ".join(f"(subpath {_quote(path.resolve())})" for path in _owner_opencode_dirs())
+    rules = f"(deny file-write* {locked})\n(deny file-read* {hidden})\n"
+    return _sandboxed(argv, os_profile(work) + rules)
 
 
 def _sandboxed(argv: list[str], profile: str) -> list[str]:

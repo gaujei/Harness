@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -235,20 +236,21 @@ class Proposer:
 
     def _opencode_env(self, cwd: Path, config_json: str) -> dict[str, str]:
         """Environment for one OpenCode run: scrubbed host env, the sandbox config injected via
-        `OPENCODE_CONFIG_CONTENT`, and OpenCode's own state kept inside `cwd`.
+        `OPENCODE_CONFIG_CONTENT`, and OpenCode's home, config and state kept inside `cwd`, so
+        the owner's own settings and logins are not read.
 
         `config_json` comes from `sandbox.sandbox_config()`. The permission block in it is what
         confines the session; `OPENCODE_PERMISSION` is not used because it is not honored.
         """
-        e = config.scrub_env()
+        e = sandbox.scrub_env(dict(os.environ))  # allow-list: no keys, tokens or OPENCODE_*
         e.update(
             {
                 "OPENCODE_CONFIG_CONTENT": config_json,
-                "XDG_DATA_HOME": str(Path(cwd) / ".ocdata"),
-                "XDG_STATE_HOME": str(Path(cwd) / ".ocstate"),
+                # a config file the model writes into its folder must not be picked up
+                "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+                **sandbox.private_dirs(cwd),
             }
         )
-        e.pop("OPENCODE_PERMISSION", None)
         return e
 
     def _claude_cli(
@@ -285,7 +287,9 @@ class Proposer:
             )
 
         # Step 4: Generate config JSON with sandbox permissions, build argv and env
-        config_json = sandbox.sandbox_config(cwd, config.LOCAL_BASE_URL, model_ids)
+        config_json = sandbox.sandbox_config(
+            cwd, config.LOCAL_BASE_URL, model_ids, model=self.spec.model
+        )
         prompt = (
             "Read MISSION.md first. Do what it asks. "
             "Reply with the requested output as your final message "

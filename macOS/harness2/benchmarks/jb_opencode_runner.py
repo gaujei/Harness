@@ -260,7 +260,7 @@ def _opencode_config(run_dir: Path, model: str, relay: openai_relay.Relay | None
     # Shell commands are allowed: harness scripts and most deliverables need them. The OS
     # sandbox around the whole solver is what confines them.
     permission = sandbox.permission_block(run_dir, shell=True)
-    value = {"$schema": sandbox.SCHEMA_URL, "permission": permission}
+    value = {"$schema": sandbox.SCHEMA_URL, "permission": permission, **sandbox.provider_lock(model)}
     provider, _, model_id = model.partition("/")
     if provider == "lmstudio" and model_id:
         value["provider"] = sandbox.provider_block(config.LOCAL_BASE_URL, [model_id])

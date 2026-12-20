@@ -36,6 +36,14 @@ _FAKE_OPENCODE_PATH = str(Path(__file__).parent / "fixtures" / "fake_opencode.py
 
 
 @pytest.fixture(autouse=True)
+def _fake_opencode_settings_pass(monkeypatch):
+    """The proposer passes only allow-listed variables; the fake OpenCode is steered by its own."""
+    from harness2.core import sandbox
+
+    monkeypatch.setattr(sandbox, "SOLVER_ENV_ALLOW_PREFIX", (*sandbox.SOLVER_ENV_ALLOW_PREFIX, "FAKE_"))
+
+
+@pytest.fixture(autouse=True)
 def _own_home(monkeypatch, tmp_path_factory):
     """Exports move old files to `~/.Trash`: no test may reach the developer's real one.
 
