@@ -95,8 +95,12 @@ def private_dirs(work: Path | str) -> dict[str, str]:
 def provider_lock(model: str) -> dict:
     """Config keys that allow only the provider of `model` (provider/id).
 
-    One layer only: OpenCode lets an earlier config file or a plugin override this, so callers
-    must also keep such files out of the model's reach.
+    One layer only: OpenCode lets an earlier config file (a project `opencode.json`, the global
+    one) or a plugin override this, so callers must also keep such files out of the model's
+    reach. The proposer does (project config off, settings folders read-only). The JobBench
+    solver cannot: the evolved harness brings its own `.opencode/` and the solver has a shell,
+    so there the barrier is the solver sandbox (no network but the local model and the relay,
+    no keys). `substrate.opencode.run_env` has neither and no caller.
 
     Without them OpenCode may fall back to another provider it has a login for, a paid one
     included, when the model is not found or for side tasks such as titles. No model means no
