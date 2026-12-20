@@ -675,4 +675,53 @@ def test_files_on_another_volume_go_to_that_volumes_trash(tmp_path, trash, monke
 
     monkeypatch.setattr(M.Path, "stat", stat)
     monkeypatch.setattr(M, "_mount_root", lambda path: volume)
+    (volume / ".Trashes").mkdir()  # the volume has a Trash
     assert M._trash_for(volume / "out") == volume / ".Trashes" / str(os.getuid())
+
+
+def test_a_volume_without_a_trash_folder_is_left_alone(tmp_path, monkeypatch):
+    volume = tmp_path / "volume"
+    (volume / "out").mkdir(parents=True)
+    real = M.Path.stat
+
+    def stat(self, *args, **kwargs):
+        info = real(self, *args, **kwargs)
+        if self == volume or volume in self.parents:
+            fields = list(info)
+            fields[2] = info.st_dev + 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(M.Path, "stat", stat)
+    monkeypatch.setattr(M, "_mount_root", lambda path: volume)
+    with pytest.raises(OSError, match="no Trash"):
+        M._trash_for(volume / "out")
+    assert not (volume / ".Trashes").exists()
+
+
+def test_no_empty_folder_is_left_when_every_old_file_vanished(tmp_path, trash, monkeypatch):
+    _old_files(tmp_path / "out", 3)
+
+    def gone(src, dst):
+        raise FileNotFoundError(src)
+
+    monkeypatch.setattr(os, "rename", gone)
+    assert M.trim(tmp_path / "out", keep=1) == []
+    assert list(trash.iterdir()) == []
+
+
+def test_a_file_too_large_to_write_leaves_no_new_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(M, "MAX_BYTES", 10)
+    with pytest.raises(ValueError, match="1 MiB"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_write_that_fails_leaves_no_new_folder(tmp_path, monkeypatch):
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError, match="disk full"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()

@@ -153,6 +153,7 @@ def local_checks(
 def _is_http_url(address: str) -> bool:
     try:
         parts = urlsplit(address)
+        parts.port  # raises ValueError for a port that is not a number in range
         return parts.scheme in ("http", "https") and bool(parts.hostname)
     except ValueError:
         return False

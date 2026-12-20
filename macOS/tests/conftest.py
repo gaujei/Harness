@@ -37,7 +37,12 @@ _FAKE_OPENCODE_PATH = str(Path(__file__).parent / "fixtures" / "fake_opencode.py
 
 @pytest.fixture(autouse=True)
 def _own_home(monkeypatch, tmp_path_factory):
-    """Exports move old files to `~/.Trash`: no test may reach the developer's real one."""
+    """Exports move old files to `~/.Trash`: no test may reach the developer's real one.
+
+    GIT_DIR and GIT_WORK_TREE make the metrics writer refuse; a run from a git hook must not.
+    """
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
     home = tmp_path_factory.mktemp("home")
     (home / ".Trash").mkdir()
     monkeypatch.setenv("HOME", str(home))

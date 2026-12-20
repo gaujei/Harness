@@ -70,3 +70,13 @@ def test_a_wrong_codex_address_is_a_mistake_not_unavailable(monkeypatch):
     with pytest.raises(RuntimeError) as caught:
         codex.CodexSubstrate().preflight()
     assert not isinstance(caught.value, Unavailable)
+
+
+@pytest.mark.parametrize("address", ["http://[bad", "http://127.0.0.1:notaport", "http://127.0.0.1:99999"])
+def test_an_unreadable_codex_address_is_a_plain_runtime_error(monkeypatch, address):
+    monkeypatch.setenv("HARNESS2_CODEX_BASE_URL", address)
+    monkeypatch.setenv("HARNESS2_CODEX_API_KEY", "k")
+    monkeypatch.setattr(codex, "_CODEX_BASE_URL_DEFAULT", address)
+    with pytest.raises(RuntimeError, match="must be an HTTP") as caught:
+        codex.CodexSubstrate().preflight()
+    assert not isinstance(caught.value, Unavailable)
