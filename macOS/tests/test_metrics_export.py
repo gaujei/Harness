@@ -15,6 +15,7 @@
 """core.metrics_export: the sweep metrics file (integers only, aggregates only, add-only)."""
 
 import json
+import os
 
 import pytest
 
@@ -527,3 +528,92 @@ def test_a_folder_that_was_already_there_is_never_removed(tmp_path, no_git_env):
     with pytest.raises(ValueError):
         M.write(tmp_path / "out", _doc())
     assert (tmp_path / "out").is_dir()
+
+
+# -- keep only the newest files (moved to the Trash, never deleted) ---------
+
+
+@pytest.fixture
+def trash(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".Trash").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    return home / ".Trash"
+
+
+def _old_files(directory, count):
+    """`count` metrics files of this module, oldest first."""
+    directory.mkdir(exist_ok=True)
+    made = []
+    for n in range(count):
+        path = directory / f"harness2.old-{n:03d}.metrics.json"
+        path.write_text(json.dumps({"module_id": "harness2", "run_id": f"old-{n:03d}"}), encoding="utf-8")
+        os.utime(path, (1_000_000 + n, 1_000_000 + n))
+        made.append(path)
+    return made
+
+
+def _trashed(trash):
+    return sorted(p.name for p in trash.rglob("*.metrics.json"))
+
+
+def test_trim_moves_only_what_is_over_the_limit_oldest_first(tmp_path, trash):
+    files = _old_files(tmp_path / "out", 53)
+    moved = M.trim(tmp_path / "out")
+    assert sorted(p.name for p in moved) == [p.name for p in files[:3]]
+    assert _trashed(trash) == [p.name for p in files[:3]]
+    assert sorted((tmp_path / "out").iterdir()) == files[3:]
+    assert M.KEEP_FILES == 50
+
+
+def test_trim_does_nothing_at_the_limit(tmp_path, trash):
+    _old_files(tmp_path / "out", 50)
+    assert M.trim(tmp_path / "out") == []
+    assert list(trash.iterdir()) == []
+
+
+def test_trim_always_keeps_the_protected_files(tmp_path, trash):
+    files = _old_files(tmp_path / "out", 6)
+    moved = M.trim(tmp_path / "out", keep=3, protect=[files[0]])
+    assert files[0].is_file()
+    assert sorted(p.name for p in moved) == [p.name for p in files[1:4]]
+
+
+def test_trim_leaves_everything_that_is_not_its_own_file(tmp_path, trash):
+    out = tmp_path / "out"
+    files = _old_files(out, 2)
+    others = {
+        "notes.txt": "x",
+        "mesh.run-1.metrics.json": json.dumps({"module_id": "mesh"}),
+        "harness2.other.metrics.json": json.dumps({"module_id": "mesh"}),
+        "harness2.broken.metrics.json": "{",
+        "harness2.list.metrics.json": "[]",
+        "harness2.Upper.metrics.json": json.dumps({"module_id": "harness2"}),
+    }
+    for name, text in others.items():
+        (out / name).write_text(text, encoding="utf-8")
+        os.utime(out / name, (1, 1))
+    (out / "harness2.folder.metrics.json").mkdir()
+    (out / "harness2.link.metrics.json").symlink_to(files[0])
+    moved = M.trim(out, keep=1)
+    assert [p.name for p in moved] == [files[0].name]
+    for name in others:
+        assert (out / name).is_file()
+    assert (out / "harness2.link.metrics.json").is_symlink()
+
+
+def test_trim_twice_never_overwrites_in_the_trash(tmp_path, trash):
+    out = tmp_path / "out"
+    _old_files(out, 2)
+    M.trim(out, keep=1)
+    _old_files(out, 2)
+    M.trim(out, keep=1)
+    assert _trashed(trash) == ["harness2.old-000.metrics.json"] * 2
+
+
+def test_trim_without_a_trash_keeps_the_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "nobody"))
+    files = _old_files(tmp_path / "out", 3)
+    with pytest.raises(OSError):
+        M.trim(tmp_path / "out", keep=1)
+    assert all(p.is_file() for p in files)

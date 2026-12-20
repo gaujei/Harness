@@ -506,3 +506,33 @@ def test_failures_of_another_sweep_do_not_change_status(judged, tmp_path, key, v
     _sweep_domains(judged, lambda s: s.update(domains=[{"done": 0, "failed": 2}], **{key: value}))
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "s2")) == 0
     assert _statuses(tmp_path) == {"done"}
+
+
+def test_export_moves_old_files_to_the_trash_and_keeps_the_new_ones(judged, tmp_path, monkeypatch, capsys):
+    from harness2.core import metrics_export
+
+    (tmp_path / "home" / ".Trash").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(metrics_export, "KEEP_FILES", 2)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "a")) == 0
+    capsys.readouterr()
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "b")) == 0
+    out = capsys.readouterr()
+    assert sorted(p.name for p in (tmp_path / "metrics").iterdir()) == [
+        "harness2.b-agg.metrics.json",
+        "harness2.b-seq.metrics.json",
+    ]
+    assert len(list((tmp_path / "home" / ".Trash").rglob("*.metrics.json"))) == 2
+    assert "moved 2 old metrics files to the Trash" in out.err
+    assert len(out.out.split()) == 2  # standard output still lists only the files written
+
+
+def test_export_still_succeeds_when_old_files_cannot_be_moved(judged, tmp_path, monkeypatch, capsys):
+    from harness2.core import metrics_export
+
+    monkeypatch.setenv("HOME", str(tmp_path / "nobody"))  # no Trash there
+    monkeypatch.setattr(metrics_export, "KEEP_FILES", 2)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "a")) == 0
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "b")) == 0
+    assert "old metrics files were not moved" in capsys.readouterr().err
+    assert len(list((tmp_path / "metrics").iterdir())) == 4
