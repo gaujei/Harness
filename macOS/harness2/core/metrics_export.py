@@ -35,6 +35,7 @@ import time
 import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from . import report as report_core
@@ -89,9 +90,11 @@ _DIRECTIONS = ("higher_better", "lower_better", "none")
 _SOURCES = ("detected", "probe", "derived", "manual")
 
 METHOD_JUDGE = "h2.judge.v1"
+METHOD_JUDGE_V2 = "h2.judge.v2"
 METHOD_LEDGER = "h2.ledger.v1"
 METHOD_SCHEDULE = "h2.schedule.v1"
 RATE_SCALE = 1_000_000
+SCORE_SCALE = 1000
 
 
 def task_set_fp(task_ids: Sequence[str]) -> str:
@@ -163,6 +166,11 @@ def _wall_ms(sweep: Mapping | None) -> int | None:
     return ms if ms >= 0 else None
 
 
+def _thousandths(value: float) -> int:
+    """A judge's points in thousandths, halves rounded up; weighted scores are fractions."""
+    return int((Decimal(str(value)) * SCORE_SCALE).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
 def build(
     *,
     run_id: str,
@@ -203,14 +211,14 @@ def build(
     n_tasks = len({r.task_id for r in graded})
 
     if graded:
-        num = sum(int(r.n_passed) for r in graded)
-        den = sum(int(r.n_criteria) for r in graded)
+        num = sum(_thousandths(r.n_passed) for r in graded)
+        den = sum(_thousandths(r.n_criteria) for r in graded)
         n = n_tasks
         metrics.append(
-            _metric("pass_num", "count", "higher_better", num, now=now, sample_size=n, method_id=METHOD_JUDGE)
+            _metric("pass_num", "score", "higher_better", num, now=now, sample_size=n, method_id=METHOD_JUDGE_V2, scale=SCORE_SCALE)
         )
         metrics.append(
-            _metric("pass_den", "count", "none", den, now=now, sample_size=n, method_id=METHOD_JUDGE)
+            _metric("pass_den", "score", "none", den, now=now, sample_size=n, method_id=METHOD_JUDGE_V2, scale=SCORE_SCALE)
         )
         if den > 0:
             metrics.append(
@@ -221,7 +229,7 @@ def build(
                     num * RATE_SCALE // den,
                     now=now,
                     sample_size=n,
-                    method_id=METHOD_JUDGE,
+                    method_id=METHOD_JUDGE_V2,
                     source="derived",
                     scale=RATE_SCALE,
                 )
@@ -258,6 +266,23 @@ def build(
                 now=now,
                 sample_size=n,
                 method_id=METHOD_SCHEDULE,
+            )
+        )
+
+    if rows:
+        all_tasks = {r.task_id for r in rows}
+        graded_tasks = {r.task_id for r in graded}
+        ungraded = len(all_tasks - graded_tasks)
+        metrics.append(
+            _metric(
+                "ungraded_tasks",
+                "count",
+                "lower_better",
+                ungraded,
+                now=now,
+                sample_size=len(all_tasks),
+                method_id=METHOD_JUDGE,
+                source="derived",
             )
         )
 
