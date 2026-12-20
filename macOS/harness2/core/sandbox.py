@@ -75,11 +75,42 @@ def provider_block(base_url: str, model_ids: Iterable[str]) -> dict:
     }
 
 
-def sandbox_config(cwd: Path | str, base_url: str, model_ids: Iterable[str]) -> str:
+def private_dirs(work: Path | str) -> dict[str, str]:
+    """HOME and the XDG folders for one run, all inside its own working folder."""
+    work = Path(work)
+    names = {
+        "HOME": ".home",
+        "XDG_CONFIG_HOME": ".occonfig",
+        "XDG_CACHE_HOME": ".occache",
+        "XDG_DATA_HOME": ".ocdata",
+        "XDG_STATE_HOME": ".ocstate",
+    }
+    for folder in names.values():
+        (work / folder).mkdir(parents=True, exist_ok=True)
+    return {variable: str(work / folder) for variable, folder in names.items()}
+
+
+def provider_lock(model: str) -> dict:
+    """Config keys that stop OpenCode using any provider but the one of `model` (provider/id).
+
+    Without them OpenCode may fall back to another provider it has a login for, a paid one
+    included, when the model is not found or for side tasks such as titles. No model means no
+    provider at all.
+    """
+    provider, _, model_id = model.partition("/")
+    if not (provider and model_id):
+        return {"enabled_providers": []}
+    return {"enabled_providers": [provider], "model": model, "small_model": model}
+
+
+def sandbox_config(
+    cwd: Path | str, base_url: str, model_ids: Iterable[str], *, model: str | None = None
+) -> str:
     """The full `OPENCODE_CONFIG_CONTENT` value for one proposer session."""
     return json.dumps(
         {
             "$schema": SCHEMA_URL,
+            **(provider_lock(f"lmstudio/{model}") if model else {"enabled_providers": ["lmstudio"]}),
             "provider": provider_block(base_url, model_ids),
             "permission": permission_block(cwd),
         }

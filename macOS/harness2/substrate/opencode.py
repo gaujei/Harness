@@ -45,6 +45,7 @@ from typing import Mapping
 
 from .. import config as _config  # noqa: F401  (loads .env before the defaults below)
 from ..core import runmark as RM
+from ..core import sandbox
 from ..core import tree as HT
 from ..core.tree import SurfaceSpec
 from .base import Install, Launcher, RunRequest
@@ -324,7 +325,10 @@ class OpencodeSubstrate:
         for root in extra_allowed:
             allow[str(root)] = "allow"
             allow[f"{root}/**"] = "allow"
-        env = _scrub_env(base_env, keep=_provider_keys(model or _SOLVER_MODEL_OC_DEFAULT))
+        chosen = model or _SOLVER_MODEL_OC_DEFAULT
+        env = _scrub_env(base_env, keep=_provider_keys(chosen))
+        env.update(sandbox.private_dirs(workspace))  # never the owner's settings or logins
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(sandbox.provider_lock(chosen))
         env["OPENCODE_PERMISSION"] = json.dumps({"external_directory": allow})
         env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(int(output_token_max))
         return env
