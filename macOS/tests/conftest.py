@@ -35,6 +35,28 @@ from harness2 import config
 _FAKE_OPENCODE_PATH = str(Path(__file__).parent / "fixtures" / "fake_opencode.py")
 
 
+@pytest.fixture(autouse=True)
+def _remove_staged_trees(monkeypatch):
+    """materialise() hands its staging folder to the caller, so here the tests remove it."""
+    import shutil
+
+    from harness2.substrate.codex import CodexSubstrate
+    from harness2.substrate.opencode import OpencodeSubstrate
+
+    staged = []
+    for cls in (CodexSubstrate, OpencodeSubstrate):
+
+        def recording(self, *args, _real=cls.materialise, **kwargs):
+            install = _real(self, *args, **kwargs)
+            staged.append(install.staging_dir)
+            return install
+
+        monkeypatch.setattr(cls, "materialise", recording)
+    yield
+    for path in staged:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 @pytest.fixture
 def fake_opencode_bin(tmp_path: Path) -> str:
     """Create a shell wrapper that invokes fake_opencode.py.
