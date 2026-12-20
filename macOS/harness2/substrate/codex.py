@@ -43,6 +43,7 @@ from ..core import runmark as RM
 from ..core import tree as HT
 from ..core.tree import SurfaceSpec
 from .base import Install, Launcher, RunRequest
+from ..unavailable import Unavailable
 
 # Defaults come from environment variables; unset means no endpoint configured.
 _CODEX_DIST_DEFAULT = Path(
@@ -56,13 +57,13 @@ _CODEX_CONTAINER_URL_DEFAULT = os.environ.get("HARNESS2_CODEX_CONTAINER_URL", ""
 
 
 def _require(name: str, *, needed_by: str = "") -> str:
-    """macOS adaptation: require an environment variable, raising RuntimeError if missing."""
+    """macOS adaptation: require an environment variable, raising Unavailable if missing."""
     value = os.environ.get(name)
     if not value:
         msg = f"Missing required environment variable: {name}"
         if needed_by:
             msg += f" (needed by {needed_by})"
-        raise RuntimeError(msg)
+        raise Unavailable(msg)
     return value
 
 
@@ -246,11 +247,11 @@ class CodexSubstrate:
             raise RuntimeError("HARNESS2_CODEX_BASE_URL must be an HTTP(S) URL")
         binary = Path(_CODEX_DIST_DEFAULT) / "codex"
         if require_dist and not binary.is_file():
-            raise RuntimeError(
+            raise Unavailable(
                 "Codex is not installed; run scripts/setup_benchmark.py with --substrate cx"
             )
         if require_bridge and not _CODEX_CONTAINER_URL_DEFAULT:
-            raise RuntimeError(
+            raise Unavailable(
                 "Set HARNESS2_CODEX_CONTAINER_URL to a container-accessible Responses endpoint"
             )
         try:
@@ -259,7 +260,7 @@ class CodexSubstrate:
             ):
                 pass
         except (OSError, socket.error) as exc:
-            raise RuntimeError(
+            raise Unavailable(
                 f"Cannot connect to Codex Responses endpoint at {url.geturl()}: {exc}"
             )
 

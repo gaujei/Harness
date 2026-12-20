@@ -47,6 +47,7 @@ from ..core import runmark as RM
 from ..core import tree as HT
 from ..core.tree import SurfaceSpec
 from .base import Install, Launcher, RunRequest
+from ..unavailable import Unavailable
 
 # Defaults come from environment variables.
 _BUN_DEFAULT = Path(os.environ.get("HARNESS2_BUN_PATH", str(Path.home() / ".bun" / "bin" / "bun")))
@@ -353,12 +354,12 @@ class OpencodeSubstrate:
         """Check the OpenCode checkout and bun; starts nothing."""
         oc = _OPENCODE_DIR_DEFAULT
         if not (oc / "packages" / "opencode" / "src" / "index.ts").is_file():
-            raise RuntimeError(
+            raise Unavailable(
                 f"OpenCode checkout missing at {oc} (no packages/opencode/src/index.ts): "
                 f"ensure HARNESS2_OPENCODE_DIR points to a valid OpenCode workspace."
             )
         if not _BUN_DEFAULT.is_file():
-            raise RuntimeError(
+            raise Unavailable(
                 f"bun not found at {_BUN_DEFAULT}: install bun on PATH or at ~/.bun/bin/bun "
                 f"(the upstream OpenCode is run from source through bun)."
             )

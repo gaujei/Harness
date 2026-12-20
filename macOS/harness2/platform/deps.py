@@ -146,6 +146,46 @@ def local_checks(
     m = check_model(model, base_url)
     if m is not None:
         checks.append(m)
+    checks.extend(external_checks())
+    return checks
+
+
+def external_checks() -> list[Check]:
+    """The optional programs and settings outside this package; looks at files only.
+
+    None is required: absent is "not connected". A place the owner named that is not there
+    is "failed". Nothing is run and no connection is made.
+    """
+    import harness2.config  # noqa: F401  (loads .env)
+
+    home = Path.home()
+
+    def named(variable: str, default: Path) -> tuple[Path, bool]:
+        value = os.environ.get(variable, "")
+        return (Path(value), True) if value else (default, False)
+
+    checks = []
+    for name, variable, default, inside in (
+        ("bun", "HARNESS2_BUN_PATH", home / ".bun" / "bin" / "bun", ""),
+        ("opencode-source", "HARNESS2_OPENCODE_DIR", home / "workspaces" / "opencode",
+         "packages/opencode/src/index.ts"),
+        ("lms", "HARNESS2_LMS_BIN", home / ".lmstudio" / "bin" / "lms", ""),
+        ("llm", "HARNESS2_LLM_BIN", home / ".local" / "bin" / "llm", ""),
+    ):
+        place, chosen = named(variable, default)
+        target = place / inside if inside else place
+        found = target.is_file()
+        detail = str(target) if found else f"not found: {target} (set {variable})"
+        checks.append(Check(name, found, detail, required=False, missing=not found and not chosen))
+
+    dist, chosen = named("HARNESS2_CODEX_DIST", home / ".local" / "share" / "codex-dist")
+    installed = (dist / "codex").is_file()
+    lacking = [] if installed else ["the codex program (HARNESS2_CODEX_DIST)"]
+    lacking += [v for v in ("HARNESS2_CODEX_BASE_URL", "HARNESS2_CODEX_API_KEY") if not os.environ.get(v)]
+    detail = (f"missing: {', '.join(lacking)}" if lacking
+              else safe_url(os.environ["HARNESS2_CODEX_BASE_URL"]))  # never the key
+    wrong = chosen and not installed
+    checks.append(Check("codex", not lacking, detail, required=False, missing=bool(lacking) and not wrong))
     return checks
 
 

@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..unavailable import Unavailable
+
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 UNKNOWN = "unknown"
@@ -253,12 +255,22 @@ class LMStudioQueue:
 
 def lms_probe(binary: Path | None = None, *, timeout: float = 10.0) -> Probe:
     """Read the loaded models with `lms ps --json`; it loads and unloads nothing."""
-    path = binary or Path.home() / ".lmstudio" / "bin" / "lms"
+    if binary is not None:
+        path = binary
+    else:
+        env_bin = os.environ.get("HARNESS2_LMS_BIN")
+        if env_bin:
+            path = Path(env_bin)
+        else:
+            path = Path.home() / ".lmstudio" / "bin" / "lms"
 
     def probe() -> list[dict[str, Any]]:
-        done = subprocess.run(
-            [str(path), "ps", "--json"], capture_output=True, timeout=timeout, check=True
-        )
+        try:
+            done = subprocess.run(
+                [str(path), "ps", "--json"], capture_output=True, timeout=timeout, check=True
+            )
+        except FileNotFoundError as exc:
+            raise Unavailable(f"lms not found at {path}: {exc}") from exc
         entries = json.loads(done.stdout)
         if not isinstance(entries, list):
             raise ValueError("unexpected `lms ps` output")
