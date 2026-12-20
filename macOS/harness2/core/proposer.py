@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -241,10 +242,12 @@ class Proposer:
         `config_json` comes from `sandbox.sandbox_config()`. The permission block in it is what
         confines the session; `OPENCODE_PERMISSION` is not used because it is not honored.
         """
-        e = {k: v for k, v in config.scrub_env().items() if not k.startswith("OPENCODE_")}
+        e = sandbox.scrub_env(dict(os.environ))  # allow-list: no keys, tokens or OPENCODE_*
         e.update(
             {
                 "OPENCODE_CONFIG_CONTENT": config_json,
+                # a config file the model writes into its folder must not be picked up
+                "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
                 **sandbox.private_dirs(cwd),
             }
         )
