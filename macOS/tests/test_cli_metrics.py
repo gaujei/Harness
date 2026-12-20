@@ -472,3 +472,37 @@ def test_a_failed_first_write_still_says_not_written(judged, tmp_path, capsys, m
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "p2")) == 1
     err = capsys.readouterr().err
     assert "not written: OSError: disk full" in err and "already written" not in err
+
+
+def _sweep_domains(judged, edit):
+    path = judged / "sweep.json"
+    sweep = json.loads(path.read_text(encoding="utf-8"))
+    edit(sweep)
+    path.write_text(json.dumps(sweep), encoding="utf-8")
+
+
+def _statuses(tmp_path):
+    return {json.loads(p.read_text(encoding="utf-8"))["status"] for p in (tmp_path / "metrics").glob("*.json")}
+
+
+@pytest.mark.parametrize(
+    "domains,expected",
+    [
+        ([{"done": 2, "failed": 0}], "done"),
+        ([{"done": 1, "failed": 1}], "aborted"),
+        ([{"domain": "d", "error": "RuntimeError: x"}], "aborted"),
+        ("odd", "done"),
+        ([7, {"failed": "1"}], "done"),
+    ],
+)
+def test_status_follows_the_failures_the_sweep_recorded(judged, tmp_path, domains, expected):
+    _sweep_domains(judged, lambda s: s.update(domains=domains))
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "s1")) == 0
+    assert _statuses(tmp_path) == {expected}
+
+
+@pytest.mark.parametrize("key,value", [("k", 99), ("seed", 5), ("benchmark", "other"), ("modes", ["other"])])
+def test_failures_of_another_sweep_do_not_change_status(judged, tmp_path, key, value):
+    _sweep_domains(judged, lambda s: s.update(domains=[{"done": 0, "failed": 2}], **{key: value}))
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "s2")) == 0
+    assert _statuses(tmp_path) == {"done"}
