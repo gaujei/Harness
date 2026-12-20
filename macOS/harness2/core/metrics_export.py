@@ -25,6 +25,7 @@ file (files are only added) and a directory inside a git checkout.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -520,43 +521,16 @@ def _inside_git_checkout(path: Path) -> bool:
     return False
 
 
-def _core_settings(config: Path) -> dict[str, str]:
-    """The `[core]` keys of a git config file, lower-cased; empty when there is no file."""
-    if not config.is_file():
-        return {}
-    found: dict[str, str] = {}
-    section = ""
-    for line in config.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if line.startswith("["):
-            section = line.strip("[]").strip().lower()
-        elif section == "core" and "=" in line and not line.startswith(("#", ";")):
-            key, _, value = line.partition("=")
-            found[key.strip().lower()] = value.strip().strip('"')
-    return found
-
-
-def _environment_work_trees() -> list[Path]:
-    """Work trees named by GIT_WORK_TREE or GIT_DIR; these need not contain any `.git`."""
-    named = os.environ.get("GIT_WORK_TREE")
-    if named:
-        return [Path(named).resolve()]
-    git_dir = os.environ.get("GIT_DIR")
-    if not git_dir:
-        return []
-    core = _core_settings(Path(git_dir) / "config")
-    if core.get("worktree"):  # relative to the git directory; an absolute value replaces it
-        return [(Path(git_dir) / core["worktree"]).resolve()]
-    if core.get("bare", "").lower() == "true":
-        return []
-    return [Path.cwd().resolve()]  # git then takes the current folder as the work tree
-
-
 def _refuse_git_checkout(directory: Path) -> None:
-    trees = _environment_work_trees()
-    # compare the folders themselves, not their spelling: macOS file systems often ignore case
-    in_tree = any(p.exists() and p.samefile(t) for t in trees if t.exists() for p in (directory, *directory.parents))
-    if _inside_git_checkout(directory) or in_tree:
+    # GIT_DIR and GIT_WORK_TREE can make any folder a work tree, through git settings that are
+    # easy to read wrongly; rather than guess which folder they mean, refuse while they are set.
+    named = [name for name in ("GIT_DIR", "GIT_WORK_TREE") if os.environ.get(name)]
+    if named:
+        raise ValueError(
+            f"metrics files must not be written inside a git checkout, and {' and '.join(named)} "
+            "can make any folder one; unset and run again"
+        )
+    if _inside_git_checkout(directory):
         raise ValueError("metrics files must not be written inside a git checkout")
 
 
@@ -577,15 +551,16 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
     _refuse_git_checkout(directory)
     if not directory.parent.is_dir():
         raise ValueError(f"parent folder of the metrics directory does not exist: {directory.parent.name}")
-    created = not directory.exists()
+    made = None if directory.exists() else directory
     directory.mkdir(exist_ok=True)
     # Check again: the folder may have been swapped for a link, or become a checkout, meanwhile.
     try:
         directory = directory.resolve()
         _refuse_git_checkout(directory)
-    except ValueError:
-        if created:
-            directory.rmdir()
+    except (ValueError, OSError):
+        if made is not None:
+            with contextlib.suppress(OSError):  # the refusal, not the tidying, is the message
+                made.rmdir()
         raise
     target = target_path(directory, doc["run_id"])
     text = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"

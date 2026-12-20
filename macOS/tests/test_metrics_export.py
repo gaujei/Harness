@@ -469,48 +469,19 @@ def no_git_env(monkeypatch):
     return monkeypatch
 
 
-def _git_dir(root, config=""):
-    """A git directory kept away from its work tree (no .git inside the tree)."""
-    root.mkdir(parents=True)
-    (root / "config").write_text(config, encoding="utf-8")
-    return root
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_WORK_TREE"])
+@pytest.mark.parametrize("value", ["{tmp}/elsewhere", "relative/path", ".git"])
+def test_write_refuses_while_git_variables_name_a_repository(tmp_path, no_git_env, name, value):
+    no_git_env.setenv(name, value.format(tmp=tmp_path))
+    with pytest.raises(ValueError, match=f"git checkout.*{name}"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()
 
 
-def test_write_refuses_the_work_tree_named_by_the_environment(tmp_path, no_git_env):
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    no_git_env.setenv("GIT_WORK_TREE", str(tree))
-    with pytest.raises(ValueError, match="git checkout"):
-        M.write(tree / "out", _doc())
-    assert list(tree.iterdir()) == []
-
-
-@pytest.mark.parametrize("value", ["{tree}", '"{tree}"', "../tree"])
-def test_write_refuses_the_core_worktree_of_git_dir(tmp_path, no_git_env, value):
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    config = f"[Core]\n\tbare = false\n\tworktree = {value.format(tree=tree)}\n"
-    no_git_env.setenv("GIT_DIR", str(_git_dir(tmp_path / "gitdir", config)))
-    with pytest.raises(ValueError, match="git checkout"):
-        M.write(tree / "out", _doc())
-
-
-def test_write_refuses_the_current_folder_when_only_git_dir_is_set(tmp_path, no_git_env):
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    no_git_env.setenv("GIT_DIR", str(_git_dir(tmp_path / "gitdir")))
-    no_git_env.chdir(tree)
-    with pytest.raises(ValueError, match="git checkout"):
-        M.write("out", _doc())
-
-
-def test_write_allows_a_folder_outside_every_named_tree(tmp_path, no_git_env):
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    no_git_env.setenv("GIT_DIR", str(_git_dir(tmp_path / "gitdir", "[core]\n\tbare = true\n")))
-    no_git_env.chdir(tree)  # a bare repository has no work tree
+def test_empty_git_variables_do_not_block_writing(tmp_path, no_git_env):
+    no_git_env.setenv("GIT_DIR", "")
+    no_git_env.setenv("GIT_WORK_TREE", "")
     assert M.write(tmp_path / "out", _doc()).is_file()
-    assert M.write(tree / "out", _doc()).is_file()
 
 
 def test_write_checks_again_after_creating_the_folder(tmp_path, no_git_env):
@@ -527,11 +498,32 @@ def test_write_checks_again_after_creating_the_folder(tmp_path, no_git_env):
     assert not (tmp_path / "out").exists()
 
 
-def test_write_matches_the_named_tree_however_it_is_spelled(tmp_path, no_git_env):
-    (tmp_path / "Tree").mkdir()
-    other = tmp_path / "tree"
-    if not other.exists():
-        pytest.skip("this file system tells upper and lower case apart")
-    no_git_env.setenv("GIT_WORK_TREE", str(tmp_path / "Tree"))
-    with pytest.raises(ValueError, match="git checkout"):
-        M.write(other / "out", _doc())
+def test_an_unreadable_second_check_leaves_no_new_folder(tmp_path, no_git_env):
+    real, calls = M._refuse_git_checkout, []
+
+    def fail_second(directory):
+        calls.append(directory)
+        if len(calls) == 2:
+            raise OSError("cannot look")
+        real(directory)
+
+    no_git_env.setattr(M, "_refuse_git_checkout", fail_second)
+    with pytest.raises(OSError, match="cannot look"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_folder_that_was_already_there_is_never_removed(tmp_path, no_git_env):
+    (tmp_path / "out").mkdir()
+    real, calls = M._refuse_git_checkout, []
+
+    def fail_second(directory):
+        calls.append(directory)
+        if len(calls) == 2:
+            raise ValueError("git checkout")
+        real(directory)
+
+    no_git_env.setattr(M, "_refuse_git_checkout", fail_second)
+    with pytest.raises(ValueError):
+        M.write(tmp_path / "out", _doc())
+    assert (tmp_path / "out").is_dir()
