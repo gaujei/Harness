@@ -284,9 +284,12 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
         if not written:
             raise
         # files are only ever added, so the ones already written stay; say which they are
+        # docs are written in order, so what was not written is everything after the last success
+        not_written = [d["run_id"] for d in docs[len(written):]]
         print(
             f"only partly written: {type(exc).__name__}: {exc}; already written: "
-            f"{', '.join(str(path) for path in written)}",
+            f"{', '.join(str(path) for path in written)}"
+            + f"; not written: {', '.join(not_written)}",
             file=sys.stderr,
         )
         return 1
