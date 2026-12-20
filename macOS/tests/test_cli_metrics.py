@@ -441,7 +441,27 @@ def test_a_failed_second_write_names_the_file_already_written(judged, tmp_path, 
     assert len(written) == 1
     assert "OSError: disk full" in out.err
     assert "already written" in out.err and written[0].name in out.err
-    assert "not written:" not in out.err
+    assert len(calls) == 2
+    assert f"not written: {calls[1]}" in out.err
+
+
+def test_a_failed_os_link_names_the_file_already_written(judged, tmp_path, capsys, monkeypatch):
+    real_link, calls = metrics_cli.metrics_export.os.link, []
+
+    def flaky_link(src, dst, **kw):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real_link(src, dst, **kw)
+
+    monkeypatch.setattr(metrics_cli.metrics_export.os, "link", flaky_link)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "p3")) == 1
+    out = capsys.readouterr()
+    files = list((tmp_path / "metrics").glob("*.json"))
+    hidden = [p for p in (tmp_path / "metrics").iterdir() if p.name.startswith(".")]
+    assert len(files) == 1
+    assert len(hidden) == 0
+    assert "only partly written" in out.err
 
 
 def test_a_failed_first_write_still_says_not_written(judged, tmp_path, capsys, monkeypatch):
