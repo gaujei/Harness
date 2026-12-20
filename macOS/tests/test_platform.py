@@ -15,11 +15,10 @@
 """Tests for platform/ modules (TEST-02).
 
 macOS adaptation notes:
-    - Tests cover model_manager.py (status, model aliases). Manual load, unload and switch are removed.
+    - Tests cover model_manager.py (model aliases). Manual load, unload and switch are removed.
     - Tests verify environment detection and model alias resolution.
 """
 
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -27,23 +26,6 @@ import pytest
 from harness2 import platform as hp
 from harness2.core.spec import ALIAS_TO_ID, MODEL_ALIASES
 from harness2.platform import model_manager as mm
-
-
-@pytest.fixture
-def fake_llm(tmp_path: Path, monkeypatch):
-    """Point model_manager at a fake `llm` file and record the calls (never runs a real one)."""
-    llm = tmp_path / "llm"
-    llm.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr(mm, "LLM_PATH", llm)
-    calls: list[list[str]] = []
-    state = {"rc": 0, "out": ""}
-
-    def fake_run(args, timeout=120):
-        calls.append(list(args))
-        return subprocess.CompletedProcess(args, state["rc"], stdout=state["out"], stderr="")
-
-    monkeypatch.setattr(mm, "_run_llm", fake_run)
-    return calls, state
 
 
 class TestEnvironment:
@@ -67,31 +49,6 @@ class TestEnvironment:
         assert hp.get_macos_version() == (0, 0, 0)
 
 
-class TestModelStatus:
-    def test_no_llm_binary(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(mm, "LLM_PATH", tmp_path / "missing")
-        status = mm.get_status()
-        assert status.llm_path is None
-        assert not status.has_models
-        assert mm.check_llm_available() is False
-
-    def test_parses_loaded_models(self, fake_llm):
-        _, state = fake_llm
-        state["out"] = "LM Studio\n  model-a [loaded]\nOllama\n  model-b \u2713\n"
-        status = mm.get_status()
-        assert [m.name for m in status.lmstudio_models] == ["model-a"]
-        assert [m.name for m in status.ollama_models] == ["model-b"]
-        assert status.total_loaded == 2
-
-    def test_failed_status_returns_empty(self, fake_llm):
-        _, state = fake_llm
-        state["rc"] = 1
-        assert not mm.get_status().has_models
-
-    def test_check_llm_available(self, fake_llm):
-        assert mm.check_llm_available() is True
-
-
 class TestModelSwitching:
     def test_list_available_models_matches_spec(self):
         models = mm.list_available_models()
@@ -101,4 +58,3 @@ class TestModelSwitching:
     def test_aliases_resolve(self):
         for alias in ("moe", "35b", "27b"):
             assert alias in ALIAS_TO_ID
-

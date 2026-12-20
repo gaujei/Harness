@@ -5,7 +5,6 @@ import importlib
 import pytest
 
 from harness2.mesh import lmstudio_queue
-from harness2.platform import model_manager
 from harness2.substrate import codex, opencode
 from harness2.unavailable import Unavailable
 
@@ -26,21 +25,6 @@ def test_a_missing_lms_command_is_unavailable(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS2_LMS_BIN", str(tmp_path / "no-lms"))
     with pytest.raises(Unavailable, match="lms"):
         lmstudio_queue.lms_probe()()
-
-
-def test_llm_path_can_be_set_by_the_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS2_LLM_BIN", str(tmp_path / "my-llm"))
-    try:
-        assert importlib.reload(model_manager).LLM_PATH == tmp_path / "my-llm"
-    finally:
-        monkeypatch.delenv("HARNESS2_LLM_BIN")
-        importlib.reload(model_manager)
-
-
-def test_a_missing_llm_command_is_unavailable(tmp_path, monkeypatch):
-    monkeypatch.setattr(model_manager, "LLM_PATH", tmp_path / "no-llm")
-    with pytest.raises(Unavailable, match="llm"):
-        model_manager._run_llm(["status"])
 
 
 @pytest.mark.parametrize("missing", ["checkout", "bun"])

@@ -179,7 +179,6 @@ def external_checks() -> list[Check]:
         ("opencode-source", "HARNESS2_OPENCODE_DIR", home / "workspaces" / "opencode",
          "packages/opencode/src/index.ts"),
         ("lms", "HARNESS2_LMS_BIN", home / ".lmstudio" / "bin" / "lms", ""),
-        ("llm", "HARNESS2_LLM_BIN", home / ".local" / "bin" / "llm", ""),
     ):
         place, chosen = named(variable, default)
         target = place / inside if inside else place
