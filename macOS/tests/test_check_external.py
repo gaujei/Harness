@@ -6,10 +6,10 @@ import pytest
 
 from harness2.platform import deps
 
-NAMES = ["bun", "opencode-source", "codex", "lms", "llm"]
+NAMES = ["bun", "opencode-source", "codex", "lms"]
 VARS = [
     "HARNESS2_BUN_PATH", "HARNESS2_OPENCODE_DIR", "HARNESS2_CODEX_DIST", "HARNESS2_CODEX_BASE_URL",
-    "HARNESS2_CODEX_API_KEY", "HARNESS2_LMS_BIN", "HARNESS2_LLM_BIN",
+    "HARNESS2_CODEX_API_KEY", "HARNESS2_LMS_BIN",
 ]
 
 
@@ -49,7 +49,6 @@ def _program(path: Path) -> Path:
 def test_items_at_their_usual_places_are_ok(bare, tmp_path):
     _program(tmp_path / ".bun" / "bin" / "bun")
     _program(tmp_path / ".lmstudio" / "bin" / "lms")
-    _program(tmp_path / ".local" / "bin" / "llm")
     _program(tmp_path / "workspaces" / "opencode" / "packages" / "opencode" / "src" / "index.ts")
     _program(tmp_path / ".local" / "share" / "codex-dist" / "codex")
     bare.setenv("HARNESS2_CODEX_BASE_URL", "http://127.0.0.1:9/v1")
@@ -59,7 +58,7 @@ def test_items_at_their_usual_places_are_ok(bare, tmp_path):
 
 @pytest.mark.parametrize("variable,name", [
     ("HARNESS2_BUN_PATH", "bun"), ("HARNESS2_OPENCODE_DIR", "opencode-source"),
-    ("HARNESS2_CODEX_DIST", "codex"), ("HARNESS2_LMS_BIN", "lms"), ("HARNESS2_LLM_BIN", "llm"),
+    ("HARNESS2_CODEX_DIST", "codex"), ("HARNESS2_LMS_BIN", "lms"),
 ])
 def test_a_place_the_owner_named_that_is_not_there_is_failed_but_not_fatal(bare, tmp_path, variable, name):
     bare.setenv(variable, str(tmp_path / "nowhere"))

@@ -12,11 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Local model management for macOS: LM Studio and Ollama integration.
-
-This module provides functions to manage local AI models through the
-`llm` command-line tool, which handles switching between LM Studio
-and Ollama models on macOS.
+"""List of available model aliases for Harness² on macOS.
 
 Supported model aliases:
     - `moe` / `35b`: Qwen3.6 35B-A3B MLX (LM Studio, default)
@@ -27,107 +23,7 @@ Supported model aliases:
 
 from __future__ import annotations
 
-import os
-import subprocess
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Optional
-
-import harness2.config
-
-from ..unavailable import Unavailable
-
-
-@dataclass
-class ModelInfo:
-    """Information about a loaded model."""
-    name: str
-    provider: str  # "lmstudio" or "ollama"
-    size_mb: int = 0
-    context_length: int = 65536
-
-
-@dataclass
-class ModelStatus:
-    """Current model loading status for both providers."""
-    lmstudio_models: list[ModelInfo] = field(default_factory=list)
-    ollama_models: list[ModelInfo] = field(default_factory=list)
-    llm_path: Optional[Path] = None
-
-    @property
-    def has_models(self) -> bool:
-        return len(self.lmstudio_models) > 0 or len(self.ollama_models) > 0
-
-    @property
-    def total_loaded(self) -> int:
-        return len(self.lmstudio_models) + len(self.ollama_models)
-
-
-LLM_PATH = Path(os.environ.get("HARNESS2_LLM_BIN") or str(Path.home() / ".local" / "bin" / "llm"))
-
-
-def _run_llm(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    """Run the `llm` command with given arguments."""
-    try:
-        return subprocess.run(
-            [str(LLM_PATH)] + args,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-        )
-    except FileNotFoundError as exc:
-        raise Unavailable(f"llm not found at {LLM_PATH}: {exc}") from exc
-
-
-def get_status() -> ModelStatus:
-    """Get current model loading status from both LM Studio and Ollama.
-
-    Returns a ModelStatus object with lists of loaded models from each provider.
-    """
-    status = ModelStatus(llm_path=LLM_PATH if LLM_PATH.exists() else None)
-    if not status.llm_path:
-        return status
-
-    result = _run_llm(["status"])
-    if result.returncode != 0:
-        return status
-
-    # Parse the status output to extract model information
-    output = result.stdout
-    current_provider = None
-
-    for line in output.splitlines():
-        line = line.strip()
-        if not line or line.startswith("---"):
-            continue
-
-        # Detect provider section
-        if "LM Studio" in line or "lmstudio" in line.lower():
-            current_provider = "lmstudio"
-        elif "Ollama" in line or "ollama" in line.lower():
-            current_provider = "ollama"
-        elif current_provider and ("[loaded]" in line or "✓" in line):
-            # Extract model name from the line
-            model_name = line.replace("[loaded]", "").replace("✓", "").strip()
-            if model_name:
-                model_info = ModelInfo(
-                    name=model_name,
-                    provider=current_provider,
-                )
-                if current_provider == "lmstudio":
-                    status.lmstudio_models.append(model_info)
-                else:
-                    status.ollama_models.append(model_info)
-
-    return status
-
 
 def list_available_models() -> list[str]:
     """List all available model aliases."""
     return ["moe", "35b", "27b", "o64", "ollama", "off"]
-
-
-def check_llm_available() -> bool:
-    """Check if the `llm` command is available."""
-    return LLM_PATH.exists() and LLM_PATH.is_file()

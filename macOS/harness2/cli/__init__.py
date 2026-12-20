@@ -58,8 +58,7 @@ def _cmd_status() -> int:
     print("== environment ==")
     for key, value in check_development_environment().items():
         print(f"  {key}: {value}")
-    # LM Studio is asked directly: the `llm` helper's output disagrees with the server
-    # (it reported "none loaded" while a model was loaded), so it is no longer the source.
+    # LM Studio is asked directly: the server is the source of truth.
     from ..platform import lmstudio
     import harness2.config as config
 
@@ -72,13 +71,6 @@ def _cmd_status() -> int:
         print(f"  loaded: {', '.join(loaded) if loaded else 'none'}")
         print(f"  known to LM Studio: {len(states)}")
 
-    from ..platform.model_manager import LLM_PATH
-
-    print("== `llm` helper (not used: switch and unload are disabled) ==")
-    if LLM_PATH.exists():
-        print(f"  found: {LLM_PATH}")
-    else:
-        print(f"  not found at {LLM_PATH}")
     return 0
 
 

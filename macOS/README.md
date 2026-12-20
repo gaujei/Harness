@@ -94,7 +94,7 @@ OUT=runs/sweep
 | `check` | 可用（僅 `--bench demo`） | 檢查 Python、opencode、`sandbox-exec`、LM Studio；若設定了模型，還檢查該模型是否可用。任一必要項目失敗時回傳 1 |
 | `setup` | 可用（僅 `demo`） | 同 `check` 的檢查，**不安裝任何東西**（demo 不需要安裝） |
 | `status` | 可用 | 環境檢查，以及 LM Studio 目前已載入的模型 |
-| `switch`、`unload` | 依賴 `llm` 輔助工具 | 不在本 repo 內 |
+| `switch`、`unload` | 已停用 | 不在本 repo 內 |
 | `bridge` | 未移植 | 僅保留介面，會印出說明並回傳 1 |
 | `setup jb\|lab\|wb`、`check --bench jb\|lab\|wb` | 上游專用 | 印出說明並回傳 2 |
 
@@ -159,7 +159,7 @@ PYTHONPATH="$PWD/.venv/lib/python3.13/site-packages" python3.13 -m pytest -q
 - **上游專用的基準**：`wb`、`lab` 需要上游的 `dataset/` 目錄。這些模組仍可匯入，但不會執行。
 - **`setup jb`、`check --bench jb`** 沒有移植；`jb` 的資料集與評審環境要自己準備。
 - **跨機接頭（`harness2/mesh/`）** 是草稿，沒有任何 `harness2` 指令使用它，也沒有對真實後端驗收。
-- **`switch`、`unload`** 依賴 `~/.local/bin/llm`，這個檔案不在本 repo 內。`status` 的模型列表直接向 LM Studio 查詢，不依賴它。
+- **`switch`、`unload`** 已停用（手動載入/卸載模型的功能不啟用）。`status` 的模型列表直接向 LM Studio 查詢。
 - **沙盒只支援 macOS**：`sandbox-exec` 在其他系統不存在，proposer 會拒絕執行。
 - **Windows** 目錄 `git/win` 有自己的移植，本 README 只描述 macOS 版。
 
