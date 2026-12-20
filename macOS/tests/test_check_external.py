@@ -85,3 +85,31 @@ def test_checking_opens_no_connection(bare, monkeypatch):
     bare.setenv("HARNESS2_CODEX_BASE_URL", "http://127.0.0.1:9/v1")
     bare.setenv("HARNESS2_CODEX_API_KEY", "k")
     deps.external_checks()
+
+
+def test_an_empty_variable_means_the_usual_place_for_check_and_code_alike(bare, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    for name in VARS:
+        bare.setenv(name, "")
+    # a fresh interpreter: the substrates read these when they are first imported
+    code = (
+        "from harness2.substrate import codex, opencode\n"
+        "print(opencode._BUN_DEFAULT, opencode._OPENCODE_DIR_DEFAULT, codex._CODEX_DIST_DEFAULT, sep='\\n')"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    out = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True, timeout=60
+    ).stdout.split()
+    assert out == [str(tmp_path / part) for part in (".bun/bin/bun", "workspaces/opencode", ".local/share/codex-dist")]
+
+
+@pytest.mark.parametrize("address", ["ftp://x", "localhost:1", "http://", "http://[bad"])
+def test_a_codex_address_that_is_not_http_is_failed(bare, tmp_path, address):
+    _program(tmp_path / ".local" / "share" / "codex-dist" / "codex")
+    bare.setenv("HARNESS2_CODEX_BASE_URL", address)
+    bare.setenv("HARNESS2_CODEX_API_KEY", "k")
+    c = _by_name(deps.external_checks())["codex"]
+    assert (c.state, c.required) == ("failed", False)

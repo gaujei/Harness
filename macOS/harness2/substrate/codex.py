@@ -39,6 +39,7 @@ import tempfile
 from pathlib import Path
 from typing import Mapping
 
+from .. import config as _config  # noqa: F401  (loads .env before the defaults below)
 from ..core import runmark as RM
 from ..core import tree as HT
 from ..core.tree import SurfaceSpec
@@ -47,9 +48,7 @@ from ..unavailable import Unavailable
 
 # Defaults come from environment variables; unset means no endpoint configured.
 _CODEX_DIST_DEFAULT = Path(
-    os.environ.get(
-        "HARNESS2_CODEX_DIST", str(Path.home() / ".local" / "share" / "codex-dist")
-    )
+    os.environ.get("HARNESS2_CODEX_DIST") or Path.home() / ".local" / "share" / "codex-dist"
 )
 _CODEX_BASE_URL_DEFAULT = os.environ.get("HARNESS2_CODEX_BASE_URL", "")
 _CODEX_API_KEY_DEFAULT = os.environ.get("HARNESS2_CODEX_API_KEY", "")

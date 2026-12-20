@@ -43,18 +43,17 @@ import tempfile
 from pathlib import Path
 from typing import Mapping
 
+from .. import config as _config  # noqa: F401  (loads .env before the defaults below)
 from ..core import runmark as RM
 from ..core import tree as HT
 from ..core.tree import SurfaceSpec
 from .base import Install, Launcher, RunRequest
 from ..unavailable import Unavailable
 
-# Defaults come from environment variables.
-_BUN_DEFAULT = Path(os.environ.get("HARNESS2_BUN_PATH", str(Path.home() / ".bun" / "bin" / "bun")))
+# Defaults come from environment variables, `.env` included; empty counts as not set.
+_BUN_DEFAULT = Path(os.environ.get("HARNESS2_BUN_PATH") or Path.home() / ".bun" / "bin" / "bun")
 _OPENCODE_DIR_DEFAULT = Path(
-    os.environ.get(
-        "HARNESS2_OPENCODE_DIR", str(Path.home() / "workspaces" / "opencode")
-    )
+    os.environ.get("HARNESS2_OPENCODE_DIR") or Path.home() / "workspaces" / "opencode"
 )
 _SOLVER_MODEL_OC_DEFAULT = os.environ.get("HARNESS2_SOLVER_MODEL", "")  # same as config.SOLVER_MODEL_OC
 _DEPENDENCY_PINS_DEFAULT = {"opencode": "v1.14.18"}

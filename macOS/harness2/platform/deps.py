@@ -150,6 +150,14 @@ def local_checks(
     return checks
 
 
+def _is_http_url(address: str) -> bool:
+    try:
+        parts = urlsplit(address)
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
 def external_checks() -> list[Check]:
     """The optional programs and settings outside this package; looks at files only.
 
@@ -182,10 +190,15 @@ def external_checks() -> list[Check]:
     installed = (dist / "codex").is_file()
     lacking = [] if installed else ["the codex program (HARNESS2_CODEX_DIST)"]
     lacking += [v for v in ("HARNESS2_CODEX_BASE_URL", "HARNESS2_CODEX_API_KEY") if not os.environ.get(v)]
+    address = os.environ.get("HARNESS2_CODEX_BASE_URL", "")
+    bad_address = bool(address) and not _is_http_url(address)
     detail = (f"missing: {', '.join(lacking)}" if lacking
-              else safe_url(os.environ["HARNESS2_CODEX_BASE_URL"]))  # never the key
-    wrong = chosen and not installed
-    checks.append(Check("codex", not lacking, detail, required=False, missing=bool(lacking) and not wrong))
+              else safe_url(address))  # never the key
+    if bad_address:
+        detail = "HARNESS2_CODEX_BASE_URL is not an http(s) address"
+    wrong = bad_address or (chosen and not installed)
+    ok = not lacking and not bad_address
+    checks.append(Check("codex", ok, detail, required=False, missing=not ok and not wrong))
     return checks
 
 

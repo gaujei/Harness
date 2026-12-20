@@ -255,14 +255,9 @@ class LMStudioQueue:
 
 def lms_probe(binary: Path | None = None, *, timeout: float = 10.0) -> Probe:
     """Read the loaded models with `lms ps --json`; it loads and unloads nothing."""
-    if binary is not None:
-        path = binary
-    else:
-        env_bin = os.environ.get("HARNESS2_LMS_BIN")
-        if env_bin:
-            path = Path(env_bin)
-        else:
-            path = Path.home() / ".lmstudio" / "bin" / "lms"
+    from .. import config as _config  # noqa: F401  (loads .env)
+
+    path = binary or Path(os.environ.get("HARNESS2_LMS_BIN") or Path.home() / ".lmstudio" / "bin" / "lms")
 
     def probe() -> list[dict[str, Any]]:
         try:
