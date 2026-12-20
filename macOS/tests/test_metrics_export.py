@@ -460,3 +460,78 @@ def test_a_fully_graded_run_reports_zero_ungraded_tasks():
 def test_a_run_where_nothing_was_graded_still_reports_the_count():
     m = _by_name(_doc(rows=[_row("t/one", None, None)]))
     assert m["ungraded_tasks"]["points"][0]["value"] == 1 and "pass_num" not in m
+
+
+@pytest.fixture
+def no_git_env(monkeypatch):
+    for name in ("GIT_DIR", "GIT_WORK_TREE"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def _git_dir(root, config=""):
+    """A git directory kept away from its work tree (no .git inside the tree)."""
+    root.mkdir(parents=True)
+    (root / "config").write_text(config, encoding="utf-8")
+    return root
+
+
+def test_write_refuses_the_work_tree_named_by_the_environment(tmp_path, no_git_env):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    no_git_env.setenv("GIT_WORK_TREE", str(tree))
+    with pytest.raises(ValueError, match="git checkout"):
+        M.write(tree / "out", _doc())
+    assert list(tree.iterdir()) == []
+
+
+@pytest.mark.parametrize("value", ["{tree}", '"{tree}"', "../tree"])
+def test_write_refuses_the_core_worktree_of_git_dir(tmp_path, no_git_env, value):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    config = f"[Core]\n\tbare = false\n\tworktree = {value.format(tree=tree)}\n"
+    no_git_env.setenv("GIT_DIR", str(_git_dir(tmp_path / "gitdir", config)))
+    with pytest.raises(ValueError, match="git checkout"):
+        M.write(tree / "out", _doc())
+
+
+def test_write_refuses_the_current_folder_when_only_git_dir_is_set(tmp_path, no_git_env):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    no_git_env.setenv("GIT_DIR", str(_git_dir(tmp_path / "gitdir")))
+    no_git_env.chdir(tree)
+    with pytest.raises(ValueError, match="git checkout"):
+        M.write("out", _doc())
+
+
+def test_write_allows_a_folder_outside_every_named_tree(tmp_path, no_git_env):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    no_git_env.setenv("GIT_DIR", str(_git_dir(tmp_path / "gitdir", "[core]\n\tbare = true\n")))
+    no_git_env.chdir(tree)  # a bare repository has no work tree
+    assert M.write(tmp_path / "out", _doc()).is_file()
+    assert M.write(tree / "out", _doc()).is_file()
+
+
+def test_write_checks_again_after_creating_the_folder(tmp_path, no_git_env):
+    real_mkdir = M.Path.mkdir
+
+    def mkdir_then_init(self, *a, **k):
+        real_mkdir(self, *a, **k)
+        if self.name == "out":
+            real_mkdir(self.parent / ".git")  # someone runs git init in between
+
+    no_git_env.setattr(M.Path, "mkdir", mkdir_then_init)
+    with pytest.raises(ValueError, match="git checkout"):
+        M.write(tmp_path / "out", _doc())
+    assert not (tmp_path / "out").exists()
+
+
+def test_write_matches_the_named_tree_however_it_is_spelled(tmp_path, no_git_env):
+    (tmp_path / "Tree").mkdir()
+    other = tmp_path / "tree"
+    if not other.exists():
+        pytest.skip("this file system tells upper and lower case apart")
+    no_git_env.setenv("GIT_WORK_TREE", str(tmp_path / "Tree"))
+    with pytest.raises(ValueError, match="git checkout"):
+        M.write(other / "out", _doc())
