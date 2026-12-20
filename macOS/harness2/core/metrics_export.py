@@ -552,6 +552,10 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
     """
     validate(doc)
     directory = Path(out_dir).expanduser().resolve()
+    text = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+    data = text.encode("utf-8")
+    if len(data) > MAX_BYTES:
+        raise ValueError("metrics file would exceed 1 MiB")
     _refuse_git_checkout(directory)
     if not directory.parent.is_dir():
         raise ValueError(f"parent folder of the metrics directory does not exist: {directory.parent.name}")
@@ -567,10 +571,6 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
                 made.rmdir()
         raise
     target = target_path(directory, doc["run_id"])
-    text = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
-    data = text.encode("utf-8")
-    if len(data) > MAX_BYTES:
-        raise ValueError("metrics file would exceed 1 MiB")
     tmp = directory / f".{target.name}.{os.getpid()}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -586,6 +586,12 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
             raise FileExistsError(
                 f"metrics file already exists (files are only added): {target.name}"
             ) from None
+        raise
+    except OSError:
+        if made is not None:
+            tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                made.rmdir()
         raise
     finally:
         tmp.unlink(missing_ok=True)
@@ -629,8 +635,11 @@ def _trash_for(directory: Path) -> Path:
         return home_trash
     if directory.stat().st_dev == Path.home().stat().st_dev:
         raise NotADirectoryError("there is no Trash folder in the home folder")
-    trash = _mount_root(directory) / ".Trashes" / str(os.getuid())
-    trash.mkdir(mode=0o700, parents=True, exist_ok=True)  # OSError when the volume has no Trash
+    shared = _mount_root(directory) / ".Trashes"
+    if not shared.is_dir():  # Finder makes it, with rights we could not give it: never ours to make
+        raise NotADirectoryError("the volume holding the metrics folder has no Trash")
+    trash = shared / str(os.getuid())
+    trash.mkdir(mode=0o700, exist_ok=True)
     return trash
 
 
@@ -665,4 +674,7 @@ def trim(directory: Path | str, keep: int | None = None, protect: Sequence[Path]
                     bin_dir.rmdir()  # ours and empty
             raise OSError(f"moved {len(moved)} of {len(old)}: {type(exc).__name__}: {exc}") from exc
         moved.append(path)
+    if not moved:
+        with contextlib.suppress(OSError):
+            bin_dir.rmdir()  # everything had gone already
     return moved

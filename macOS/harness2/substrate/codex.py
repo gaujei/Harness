@@ -241,8 +241,13 @@ class CodexSubstrate:
 
         _require("HARNESS2_CODEX_BASE_URL", needed_by="Codex Responses endpoint")
         _require("HARNESS2_CODEX_API_KEY", needed_by="Codex endpoint authentication")
-        url = urlparse(_CODEX_BASE_URL_DEFAULT)
-        if url.scheme not in ("http", "https") or not url.hostname:
+        try:
+            url = urlparse(_CODEX_BASE_URL_DEFAULT)
+            valid = url.scheme in ("http", "https") and bool(url.hostname)
+            url.port  # raises ValueError for a port that is not a number in range
+        except ValueError:
+            valid = False
+        if not valid:
             raise RuntimeError("HARNESS2_CODEX_BASE_URL must be an HTTP(S) URL")
         binary = Path(_CODEX_DIST_DEFAULT) / "codex"
         if require_dist and not binary.is_file():
