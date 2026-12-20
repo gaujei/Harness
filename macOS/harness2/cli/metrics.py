@@ -162,6 +162,38 @@ def _is_this_sweep(sweep: object, args, modes: tuple[str, ...]) -> bool:
     )
 
 
+def _sweep_has_failures(sweep: object, args, modes: tuple[str, ...]) -> bool:
+    """Whether sweep.json recorded failures for this run.
+
+    The file counts only if it is a dict whose k, seed, benchmark match args and whose
+    modes list contains every exported mode. Failures are recorded when domains is a list
+    and any entry that is a dict has an "error" key or a "failed" value that is an int > 0.
+    """
+    if not isinstance(sweep, dict):
+        return False
+    listed = sweep.get("modes")
+    if (
+        sweep.get("k") != args.k
+        or sweep.get("seed") != args.seed
+        or sweep.get("benchmark") != args.bench
+        or not isinstance(listed, list)
+        or not all(m in listed for m in modes)
+    ):
+        return False
+    domains = sweep.get("domains")
+    if not isinstance(domains, list):
+        return False
+    for entry in domains:
+        if not isinstance(entry, dict):
+            continue
+        if "error" in entry:
+            return True
+        failed = entry.get("failed")
+        if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
+            return True
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="harness2.cli.metrics", description=__doc__, formatter_class=C.HelpFormatter
@@ -239,6 +271,7 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
         return 1
     sweep_file = root / "sweep.json"
     sweep = _read_json(sweep_file) if sweep_file.is_file() else None  # any valid JSON
+    has_failures = _sweep_has_failures(sweep, args, modes) if sweep is not None else False
     if sweep is not None and not _is_this_sweep(sweep, args, modes):
         sweep = None
 
@@ -259,6 +292,7 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
                 mode=mode,
                 benchmark=args.bench,
                 sweep=sweep,
+                status="aborted" if has_failures else "done",
                 domains=domains,
                 ledgers=ledgers,
                 fell_back=fell_back if ledgers else None,
