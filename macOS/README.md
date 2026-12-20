@@ -160,6 +160,7 @@ PYTHONPATH="$PWD/.venv/lib/python3.13/site-packages" python3.13 -m pytest -q
 - **`setup jb`、`check --bench jb`** 沒有移植；`jb` 的資料集與評審環境要自己準備。
 - **跨機接頭（`harness2/mesh/`）** 是草稿，沒有任何 `harness2` 指令使用它，也沒有對真實後端驗收。
 - **`switch`、`unload`** 依賴 `~/.local/bin/llm`，這個檔案不在本 repo 內。`status` 的模型列表直接向 LM Studio 查詢，不依賴它。
+- **OpenCode 不要裝在家目錄下**，除非它是單一執行檔：proposer 的沙盒讀不到家目錄，啟動器要讀旁邊的檔就會啟動失敗。
 - **沙盒只支援 macOS**：`sandbox-exec` 在其他系統不存在，proposer 會拒絕執行。
 - **Windows** 目錄 `git/win` 有自己的移植，本 README 只描述 macOS 版。
 

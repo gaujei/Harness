@@ -25,8 +25,21 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Optional
+
+
+# Module-level opener: no proxy, and redirects are rejected (return None).
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+_opener = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler,
+)
 
 
 def list_model_ids(
@@ -50,9 +63,11 @@ def list_model_ids(
     import harness2.config as config
 
     url = (base_url or config.LOCAL_BASE_URL) + "/models"
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        return []
     try:
         req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _opener.open(req, timeout=timeout) as resp:
             body = json.loads(resp.read())
         return list(dict.fromkeys(d["id"] for d in body.get("data", [])))
     except (urllib.error.URLError, TimeoutError, OSError):

@@ -31,6 +31,9 @@ import contextlib
 import hashlib
 import json
 import os
+import signal
+import secrets
+import stat
 import re
 import shutil
 import subprocess
@@ -38,10 +41,10 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .. import config
-from . import sandbox
+from . import opencode_server, sandbox
 from .spec import ChannelSpec
 
 SYSTEM_ARG_MAX = 120_000
@@ -61,6 +64,65 @@ def _obj(d: dict, key: str) -> dict:
     """`d[key]` when it is a dict, else {}."""
     v = d.get(key)
     return v if isinstance(v, dict) else {}
+
+
+def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], wall: float):
+    """`subprocess.run` that also stops everything the run started, the server included."""
+    p = subprocess.Popen(
+        argv, cwd=cwd, env=env, text=True, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    try:
+        out, err = p.communicate(timeout=wall)
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # already gone
+        sandbox.kill_leftovers(cwd)
+        p.wait()
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+def _read_answer(cwd: Path) -> str:
+    """Read ``cwd/output/answer.md`` without following symlinks.
+
+    The model that ran in *cwd* is untrusted, so the host must not follow
+    a symbolic link when reading its output.  Returns the file contents or
+    ``""`` when the path is missing, a symlink, or not a regular file.
+    """
+    try:
+        dir_fd = os.open(
+            str(cwd / "output"),
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+        )
+    except OSError:
+        return ""
+    try:
+        fd = os.open(
+            "answer.md",
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=dir_fd,
+        )
+    except OSError:
+        os.close(dir_fd)
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        parts: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            parts.append(chunk)
+        return b"".join(parts).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+        os.close(dir_fd)
 
 
 class ProposerError(RuntimeError):
@@ -217,22 +279,16 @@ class Proposer:
         """
         return f"lmstudio/{self.spec.model}"
 
-    def _opencode_argv(self, prompt: str, *, opencode_bin: str) -> list[str]:
-        """argv for one non-interactive OpenCode run. No `--dir`: this build does not accept it;
+    def _opencode_argv(self, prompt: str, *, opencode_bin: str, port: int) -> list[str]:
+        """argv for one non-interactive OpenCode run: a server of its own on `port`, then `run`
+        against it (see opencode_server.LAUNCH). No `--dir`: this build does not accept it;
         the working directory is the subprocess `cwd`."""
-        argv = [
-            opencode_bin,
-            "run",
-            "--standalone",
-            "--auto",
-            "--model",
-            self._model_arg(),
-            "--format",
-            "json",
-        ]
         # No `--variant`: OpenCode v2.4.1 rejects it ("Unrecognized flag"). The effort level is
         # kept in the audit record only (see _write_audit), since a local model has no variants.
-        return argv + [prompt]
+        return [
+            "/bin/sh", "-c", opencode_server.LAUNCH, "sh",
+            opencode_bin, str(port), self._model_arg(), prompt, "--auto",
+        ]
 
     def _opencode_env(self, cwd: Path, config_json: str) -> dict[str, str]:
         """Environment for one OpenCode run: scrubbed host env, the sandbox config injected via
@@ -279,6 +335,12 @@ class Proposer:
         # Step 2: Create output/ directory
         (cwd / "output").mkdir(exist_ok=True)
 
+        # Step 2.5: Verify the local model server is reachable before contacting it
+        try:
+            _local_port = opencode_server.local_port(config.LOCAL_BASE_URL)
+        except ValueError as exc:
+            raise ProposerError(str(exc)) from exc
+
         # Step 3: Get model list; fail fast if model not served
         model_ids = lmstudio.list_model_ids()
         if self.spec.model not in model_ids:
@@ -295,18 +357,25 @@ class Proposer:
             "Reply with the requested output as your final message "
             "AND save it verbatim to output/answer.md."
         )
-        argv = self._opencode_argv(prompt, opencode_bin=config.OPENCODE_BIN)
+        opencode_bin = shutil.which(config.OPENCODE_BIN) or config.OPENCODE_BIN
+        port = opencode_server.free_port()
+        argv = self._opencode_argv(prompt, opencode_bin=opencode_bin, port=port)
         env = self._opencode_env(cwd, config_json)
-        # OS-level write boundary: the kernel refuses writes outside `cwd` (see sandbox.py).
-        # Raises SandboxUnavailable when sandbox-exec is missing, so nothing runs unconfined.
-        argv = sandbox.os_wrap_argv(argv, cwd)
+        env["OPENCODE_PASSWORD"] = secrets.token_urlsafe(32)
+        # OS boundary (see sandbox.py): writes only in `cwd`, no home folders, no network but
+        # the local model and this run's own server. Raises SandboxUnavailable when
+        # sandbox-exec is missing, so nothing runs unconfined.
+        argv = sandbox.os_wrap_argv(
+            argv,
+            cwd,
+            local_ports=[_local_port],
+            serve_ports=[port],
+            program=opencode_bin,
+        )
         env = sandbox.os_env(env, cwd)
 
         # Step 6: Execute subprocess
-        p = subprocess.run(
-            argv, cwd=cwd, env=env, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=wall,
-        )
+        p = _run_contained(argv, cwd, env, wall)
 
         # Step 7: Cost (local should be 0)
         cost = _opencode_cost(p.stdout)
@@ -323,11 +392,9 @@ class Proposer:
             return ("", cost, err)
 
         # Step 9: Read output/answer.md; fall back to text or error
-        answer_path = cwd / "output" / "answer.md"
-        if answer_path.is_file():
-            answer = answer_path.read_text(encoding="utf-8")
-            if answer.strip():
-                return (answer, cost, "")
+        answer = _read_answer(cwd)
+        if answer.strip():
+            return (answer, cost, "")
 
         if text:
             return (text, cost, "")
@@ -338,16 +405,15 @@ class Proposer:
 
     def _harvest(self, tmp: Path, sub: str, label: str, cache_key: str = "") -> Path | None:
         """Copy `tmp/<sub>` somewhere durable before the session directory is removed."""
-        src = tmp / sub
-        if not src.is_dir():
-            return None
         dest = Path(self.audit_dir or tempfile.mkdtemp(prefix="harness2-harvest-"))
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)
         if cache_key:
             safe = f"{safe}.{cache_key}"
         dest = dest / f"{safe}.workspace"
         shutil.rmtree(dest, ignore_errors=True)
-        shutil.copytree(src, dest)
+        result = _copytree_safe(tmp, dest, sub)
+        if not result:
+            return None
         return dest
 
     def _paths(self, label: str, cache_key: str = "") -> dict[str, Path] | None:
@@ -417,6 +483,76 @@ def _drop_workspace(paths: dict[str, Path] | None) -> None:
     """Remove a stale harvested workspace so a later cache read cannot serve it."""
     if paths:
         shutil.rmtree(paths["workspace"], ignore_errors=True)
+
+
+def _copytree_safe(src: Path, dest: Path, sub: str = "") -> bool:
+    """Copy a directory under *src* without following source symlinks.
+
+    Return ``False`` if the source directory cannot be opened or if the copy
+    fails. Remove the destination on copy failure.
+    """
+    relative = PurePosixPath(sub)
+    if relative.is_absolute() or ".." in relative.parts:
+        return False
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def _recurse(src_fd: int, dest_dir: Path) -> None:
+        for name in os.listdir(src_fd):
+            st = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                child_dest = dest_dir / name
+                child_dest.mkdir(exist_ok=True)
+                child_fd = os.open(name, dir_flags, dir_fd=src_fd)
+                try:
+                    _recurse(child_fd, child_dest)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(st.st_mode):
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=src_fd,
+                )
+                try:
+                    mode = os.fstat(fd).st_mode
+                    if not stat.S_ISREG(mode):
+                        raise OSError(f"source entry is no longer a regular file: {name!r}")
+                    parts: list[bytes] = []
+                    while True:
+                        chunk = os.read(fd, 1024 * 1024)
+                        if not chunk:
+                            break
+                        parts.append(chunk)
+                    dest_file = dest_dir / name
+                    dest_file.write_bytes(b"".join(parts))
+                    dest_file.chmod((mode & 0o777) | 0o600)
+                finally:
+                    os.close(fd)
+            # Skip symlinks, FIFOs, sockets, devices, etc.
+
+    try:
+        src_fd = os.open(src, dir_flags)
+    except OSError:
+        return False
+
+    try:
+        for component in relative.parts:
+            previous_fd = src_fd
+            src_fd = os.open(component, dir_flags, dir_fd=previous_fd)
+            os.close(previous_fd)
+
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            _recurse(src_fd, dest)
+        except OSError:
+            shutil.rmtree(dest, ignore_errors=True)
+            return False
+    except OSError:
+        return False
+    finally:
+        os.close(src_fd)
+    return True
 
 
 def _parse_json(stdout: str) -> dict:
@@ -558,6 +694,7 @@ __all__ = [
     "Proposer",
     "_drop_workspace",
     "_parse_json",
+    "_read_answer",
     "_strip_oc_banner",
     "_opencode_stdout",
     "_opencode_cost",
