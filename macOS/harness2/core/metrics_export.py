@@ -20,7 +20,8 @@ content, trajectories, paths and error text are never written. Values are intege
 that was not measured is left out, never written as 0.
 
 Nothing here runs a sweep, starts a service or deletes anything. The writer refuses an existing
-file (files are only added) and a directory inside a git checkout.
+file (files are only added) and a directory inside a git checkout. `trim` moves this module's
+files beyond the newest KEEP_FILES to the Trash; it deletes nothing.
 """
 
 from __future__ import annotations
@@ -31,7 +32,9 @@ import json
 import math
 import os
 import re
+import stat
 import sys
+import tempfile
 import time
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -45,6 +48,7 @@ from .judge import Scored
 SCHEMA_VERSION = "1"
 MODULE_ID = "harness2"
 MAX_BYTES = 1 << 20
+KEEP_FILES = 50
 MAX_METRICS = 32
 MAX_KEYS = 64
 MAX_TEXT = 64  # code points, for parameter_set / conditions values
@@ -586,3 +590,53 @@ def write(out_dir: Path | str, doc: Mapping) -> Path:
     finally:
         tmp.unlink(missing_ok=True)
     return target
+
+
+def _own_file_age(path: Path) -> int | None:
+    """Modification time of a metrics file this module wrote; None for anything else."""
+    prefix, suffix = f"{MODULE_ID}.", ".metrics.json"
+    name = path.name
+    if not (name.startswith(prefix) and name.endswith(suffix)):
+        return None
+    if not _RUN_ID.fullmatch(name[len(prefix):-len(suffix)]):
+        return None
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+            return None
+        doc = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict) or doc.get("module_id") != MODULE_ID:
+        return None
+    return info.st_mtime_ns
+
+
+def trim(directory: Path | str, keep: int | None = None, protect: Sequence[Path] = ()) -> list[Path]:
+    """Keep the newest `keep` (default KEEP_FILES) metrics files; move older ones to the Trash.
+
+    Only files this module wrote are looked at. Files in `protect` always stay and count toward
+    `keep`. Nothing is deleted: the old files go into a new folder in the Trash, and OSError
+    is raised when that cannot be done. Returns the former paths of the files moved.
+    """
+    keep = KEEP_FILES if keep is None else keep
+    directory = Path(directory).expanduser().resolve()
+    protected = {Path(p).resolve() for p in protect}
+    found = [(age, p.name, p) for p in directory.iterdir() if (age := _own_file_age(p)) is not None]
+    room = max(keep - sum(p in protected for _, _, p in found), 0)
+    old = sorted((f for f in found if f[2] not in protected), reverse=True)[room:]
+    if not old:
+        return []
+    trash = Path.home() / ".Trash"
+    if not trash.is_dir():
+        raise NotADirectoryError("there is no Trash folder in the home folder")
+    # a new folder each time, so nothing already in the Trash can be replaced
+    bin_dir = Path(tempfile.mkdtemp(prefix="harness2-metrics-", dir=trash))
+    moved: list[Path] = []
+    for _, name, path in sorted(old):
+        try:
+            os.rename(path, bin_dir / name)
+        except FileNotFoundError:
+            continue  # someone else already took it away
+        moved.append(path)
+    return moved

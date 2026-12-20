@@ -16,8 +16,9 @@
 
 Reads `runs/<ns>/judged.json` (from `harness2.cli.judge`) and the sweep's `summary.json` files,
 and adds `harness2.<run-id>.metrics.json` to `--metrics-dir`. Nothing is run, no model is used,
-no service is started, and no existing file is changed or deleted. There is no default
-directory: it must be a folder outside any git checkout, chosen by the person running this.
+no service is started, and no existing file is changed or deleted. Only the newest 50 metrics
+files stay in the folder: older ones are moved to the Trash. There is no default directory: it
+must be a folder outside any git checkout, chosen by the person running this.
 
     python3 -m harness2.cli.metrics --bench demo --k 1 --metrics-dir ~/some/metrics-folder
 """
@@ -329,6 +330,13 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
         return 1
     for path in written:
         print(path)
+    try:
+        moved = metrics_export.trim(args.metrics_dir, protect=written)
+    except OSError as exc:
+        print(f"old metrics files were not moved: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 0
+    if moved:
+        print(f"moved {len(moved)} old metrics files to the Trash", file=sys.stderr)
     return 0
 
 

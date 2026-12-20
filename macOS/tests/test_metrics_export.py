@@ -617,3 +617,16 @@ def test_trim_without_a_trash_keeps_the_files(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         M.trim(tmp_path / "out", keep=1)
     assert all(p.is_file() for p in files)
+
+
+def test_trim_leaves_oversized_and_deeply_nested_files(tmp_path, trash):
+    out = tmp_path / "out"
+    _old_files(out, 1)
+    big = out / "harness2.big.metrics.json"
+    big.write_text(json.dumps({"module_id": "harness2", "pad": "x" * M.MAX_BYTES}), encoding="utf-8")
+    deep = out / "harness2.deep.metrics.json"
+    deep.write_text("[" * 200_000, encoding="utf-8")
+    for path in (big, deep):
+        os.utime(path, (1, 1))
+    assert M.trim(out, keep=1) == []
+    assert big.is_file() and deep.is_file()
