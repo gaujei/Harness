@@ -27,10 +27,15 @@ Supported model aliases:
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+import harness2.config
+
+from ..unavailable import Unavailable
 
 
 @dataclass
@@ -58,18 +63,21 @@ class ModelStatus:
         return len(self.lmstudio_models) + len(self.ollama_models)
 
 
-LLM_PATH = Path.home() / ".local" / "bin" / "llm"
+LLM_PATH = Path(os.environ.get("HARNESS2_LLM_BIN") or str(Path.home() / ".local" / "bin" / "llm"))
 
 
 def _run_llm(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
     """Run the `llm` command with given arguments."""
-    return subprocess.run(
-        [str(LLM_PATH)] + args,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=timeout,
-    )
+    try:
+        return subprocess.run(
+            [str(LLM_PATH)] + args,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except FileNotFoundError as exc:
+        raise Unavailable(f"llm not found at {LLM_PATH}: {exc}") from exc
 
 
 def get_status() -> ModelStatus:
