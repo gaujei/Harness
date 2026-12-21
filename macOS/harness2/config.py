@@ -25,6 +25,8 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent if (PKG.parent / "pyproject.toml").is_file() else Path.cwd()
 THIRD_PARTY = ROOT / "third_party"
+# The interpreter override must come from the launch environment, never from a working-directory file.
+_NEVER_FROM_DOTENV = frozenset({"HARNESS2_PYTHON"})
 # Version of the JSON files the sweep writes for other processes (sweep.json, summary.json).
 # Bump it when a key is renamed or its meaning changes; readers must refuse unknown versions.
 JSON_SCHEMA_VERSION = 1
@@ -50,6 +52,8 @@ def load_dotenv(path: Path = ROOT / ".env") -> None:
         key, _, value = line.partition("=")
         key = key.strip()
         if not key or not all(c.isalnum() or c == "_" for c in key):
+            continue
+        if key in _NEVER_FROM_DOTENV:
             continue
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
