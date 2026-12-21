@@ -536,3 +536,37 @@ def test_export_still_succeeds_when_old_files_cannot_be_moved(judged, tmp_path, 
     assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "b")) == 0
     assert "not all old metrics files were moved" in capsys.readouterr().err
     assert len(list((tmp_path / "metrics").iterdir())) == 4
+
+
+# ---- scoped metrics: graded-only cost, ungraded_cost_usd_micro ----------------------------
+
+def test_ungraded_task_ledger_excluded_from_cost(judged, tmp_path):
+    """A task whose judged row is ungraded (n_passed=None) should have its ledger excluded
+    from cost_usd_micro / rollouts_r / sessions_p, and its spend should appear in
+    ungraded_cost_usd_micro instead."""
+    # Give ledger-2 a visible usd so ungraded_cost_usd_micro is non-zero.
+    for path in judged.glob("**/summary.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        for record in summary["modes"].values():
+            if isinstance(record.get("ledger"), dict) and record["ledger"].get("task_id") == "ledger-2":
+                record["ledger"]["usd"] = 0.5
+        path.write_text(json.dumps(summary), encoding="utf-8")
+    # Make ledger-2 ungraded by clearing n_passed / n_criteria.
+    _rewrite_judged(judged, lambda row: row.update(n_passed=None, n_criteria=None) if row["task_id"] == "ledger-2" else None)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "ug1")) == 0
+    m = {x["name"]: x for x in _load(tmp_path, "harness2.ug1-agg.metrics.json")["metrics"]}
+    # cost_usd_micro should only count the graded task's ledger (sample_size 1).
+    assert m["cost_usd_micro"]["sample_size"] == 1
+    # ungraded_cost_usd_micro should be present for the ungraded task (sample_size 1).
+    assert "ungraded_cost_usd_micro" in m
+    assert m["ungraded_cost_usd_micro"]["sample_size"] == 1
+
+
+def test_fell_back_ignores_ungraded_tasks(judged, tmp_path):
+    """fell_back count and its sample_size should only reflect graded tasks."""
+    # Make ledger-2 ungraded.
+    _rewrite_judged(judged, lambda row: row.update(n_passed=None, n_criteria=None) if row["task_id"] == "ledger-2" else None)
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "fb1")) == 0
+    m = {x["name"]: x for x in _load(tmp_path, "harness2.fb1-agg.metrics.json")["metrics"]}
+    # Only 1 graded task, so sample_size should be 1.
+    assert m["fell_back"]["sample_size"] == 1

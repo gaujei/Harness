@@ -113,27 +113,40 @@ def _object(value: object, what: str) -> dict:
     return value
 
 
-def _read_summaries(ns_dir: Path, mode: str) -> tuple[list[dict], int, list[str]]:
+def _read_summaries(ns_dir: Path, mode: str, graded_tasks: set[str]) -> tuple[list[dict], int, list[str]]:
     """One mode's ledgers (with the selector's spend added as `selection_usd`), its fall-back
-    count and the domains, read from the sweep's summary.json files."""
+    count and the domains, read from the sweep's summary.json files.
+
+    `fell_back` and `domains` are restricted to summaries whose task_id is in `graded_tasks`;
+    ledgers are still all returned (build() filters them by graded task ids).
+    """
     ledgers: list[dict] = []
     fell_back = 0
     domains: list[str] = []
     for path in sorted(ns_dir.glob("*/summary.json")):
         summary = _load(path, dict)
-        if summary.get("domain"):
-            domains.append(str(summary["domain"]))
         record = _object(_object(summary.get("modes"), "modes").get(mode), f"modes.{mode}")
+        # Compute task_id only after record is validated; read ledger task_id only if it's a dict.
+        ledger = record.get("ledger")
+        if isinstance(ledger, dict):
+            raw_task_id = ledger.get("task_id")
+        else:
+            raw_task_id = None
+        task_id = str(raw_task_id or summary.get("task_id") or path.parent.name)
+        if task_id in graded_tasks:
+            if summary.get("domain"):
+                domains.append(str(summary["domain"]))
         listed = record.get("fell_back") or []
         if not isinstance(listed, list):
             raise ValueError("fell_back is not a JSON array")
-        fell_back += len(listed)
+        if task_id in graded_tasks:
+            fell_back += len(listed)
         if isinstance(record.get("ledger"), dict):
             chosen = _object(_object(summary.get("selections"), "selections").get(mode), f"selections.{mode}")
             ledgers.append(
                 {
                     **record["ledger"],
-                    "task_id": str(record["ledger"].get("task_id") or summary.get("task_id") or path.parent.name),
+                    "task_id": task_id,
                     "usd": _number(record["ledger"].get("usd"), "ledger usd"),
                     "R": _whole(record["ledger"].get("R"), "ledger R"),
                     "P": _whole(record["ledger"].get("P"), "ledger P"),
@@ -282,13 +295,15 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
     # Build and check every file first, then write: a refusal leaves nothing behind.
     docs = []
     for mode in modes:
-        ledgers, fell_back, domains = _read_summaries(ns_dir, mode)
+        mode_rows = [r for r in all_rows if r.mode == mode]
+        graded_task_ids = {r.task_id for r in mode_rows if r.graded}
+        ledgers, fell_back, domains = _read_summaries(ns_dir, mode, graded_task_ids)
         baseline = args.baseline_run_id
         docs.append(
             metrics_export.build(
                 run_id=f"{base_id}-{mode}" if suffix else base_id,
                 module_version=__version__,
-                rows=[r for r in all_rows if r.mode == mode],
+                rows=mode_rows,
                 k=args.k,
                 mode=mode,
                 benchmark=args.bench,
