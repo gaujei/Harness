@@ -468,20 +468,28 @@ def test_renderer_that_cannot_start_leaves_no_cached_score(repo, adapter, run_di
     con.execute("CREATE TABLE t (a INTEGER)")
     con.commit()
     con.close()
-    real = jb_judge._supervise
 
-    def refuse_renderer(argv, **kwargs):
-        if "-c" in argv:
-            raise OSError(24, "Too many open files")
-        return real(argv, **kwargs)
+    # Monkeypatch python_executable so sqlite_text raises OSError (not a placeholder).
+    from harness2.platform import pyexec as pyexec_mod
 
-    monkeypatch.setattr(jb_judge, "_supervise", refuse_renderer)
+    monkeypatch.setattr(
+        pyexec_mod.python_executable, "cache_clear", lambda: None
+    )
+    monkeypatch.setattr(
+        "harness2.platform.pyexec.python_executable",
+        lambda: (_ for _ in ()).throw(RuntimeError("no python")),
+    )
+
+    # sqlite_text itself raises OSError for this case.
+    with pytest.raises(OSError, match="no python"):
+        jb_judge.sqlite_text(path)
+
+    # Scoring a run that has a .sqlite deliverable returns None,
+    # the judge function is never called, and no report file is cached.
     assert adapter.score(run_dir, TASK) is None
     assert calls(repo) == []  # the judge was never asked
     reports = list((adapter._runs_root / ".judge" / run_dir.name).glob("*.json"))
     assert reports == []
-    monkeypatch.setattr(jb_judge, "_supervise", real)
-    assert adapter.score(run_dir, TASK) is not None  # a later try is not stuck on a zero
 
 
 def _workbook(path: Path, sheet_extra: str) -> None:

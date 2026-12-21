@@ -293,8 +293,16 @@ def sqlite_text(path: Path, *, max_chars: int = 200_000) -> str:
     The judge prints every value of every table row in full, so a small file whose values
     expand when read would give it a prompt of any size.
     """
+    from ..platform.pyexec import python_executable
+
+    try:
+        exe = python_executable()
+    except RuntimeError as exc:
+        log.warning("cannot render %s: %s", path.name, exc)
+        raise OSError(str(exc)) from exc
+
     done = _supervise(
-        [sys.executable, "-I", "-c", _RENDER, str(path), str(max_chars)],
+        [exe, "-I", "-c", _RENDER, str(path), str(max_chars)],
         env={"PATH": os.environ.get("PATH", os.defpath)}, cwd=path.parent,
         max_rss=RENDER_MAX_RSS, timeout=60, label=f"rendering of {path.name}",
     )

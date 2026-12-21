@@ -96,8 +96,10 @@ class DemoAdapter:
         run_dir = self.root / "executions" / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
         script = (harness_dir or self.base_harness()) / "scripts/summarize.py"
+        from .platform.pyexec import python_executable
+
         result = subprocess.run(
-            [sys.executable, str(script), str(self.task_files(task_id) / "ledger.csv")],
+            [python_executable(), str(script), str(self.task_files(task_id) / "ledger.csv")],
             capture_output=True,
             text=True,
             check=True,

@@ -166,9 +166,11 @@ def run_check(pack: Pack, task_id: str, deliverable_dir: Path) -> dict | None:
     script = pack.check_script(task_id).resolve()
     with tempfile.TemporaryDirectory(prefix="harness2-judge-") as cwd:
         try:
+            from .platform.pyexec import python_executable
+
             proc = subprocess.run(
                 [
-                    sys.executable,
+                    python_executable(),
                     "-I",
                     str(script),
                     str(deliverable_dir.resolve()),

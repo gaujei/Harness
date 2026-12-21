@@ -158,6 +158,27 @@ def test_renderer_that_cannot_start_is_not_a_verdict_on_the_file(tmp_path, monke
         jb_judge.sqlite_text(path)
 
 
+def test_sqlite_text_python_executable_runtime_error_raises_oserror(
+    tmp_path, monkeypatch
+):
+    """When python_executable raises RuntimeError, sqlite_text raises OSError."""
+    from harness2.platform.pyexec import python_executable
+
+    path = tmp_path / "x.db"
+    sqlite3.connect(path).close()
+
+    monkeypatch.setattr(
+        python_executable, "cache_clear", lambda: None
+    )  # avoid clearing during monkeypatch
+    monkeypatch.setattr(
+        "harness2.platform.pyexec.python_executable",
+        lambda: (_ for _ in ()).throw(RuntimeError("no python")),
+    )
+
+    with pytest.raises(OSError, match="no python"):
+        jb_judge.sqlite_text(path)
+
+
 def test_report_takes_no_dataset(tmp_path, capsys):
     with pytest.raises(SystemExit) as stop:
         report_cli.main(["--bench", "jb", "--dataset", str(tmp_path), "--output", str(tmp_path)])
