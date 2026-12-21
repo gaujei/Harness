@@ -296,44 +296,67 @@ def build(
             for key in ("usd", "selection_usd"):
                 if not math.isfinite(float(g.get(key) or 0.0)):
                     raise ValueError(f"ledger {key} must be a finite number")
-        m = len({str(g.get("task_id", i)) for i, g in enumerate(ledgers)})
-        metrics.append(
-            _metric(
-                "cost_usd_micro",
-                "usd_micro",
-                "lower_better",
-                # What the ledger records, plus the selector's spend, which it records outside.
-                sum(
-                    round((float(g.get("usd") or 0.0) + float(g.get("selection_usd") or 0.0)) * 1_000_000)
-                    for g in ledgers
-                ),
-                now=now,
-                sample_size=m,
-                method_id=METHOD_LEDGER,
+        graded_task_ids = {r.task_id for r in graded}
+        graded_ledgers = [g for g in ledgers if str(g.get("task_id", "")) in graded_task_ids]
+        ungraded_ledgers = [g for g in ledgers if str(g.get("task_id", "")) not in graded_task_ids]
+        # cost_usd_micro, rollouts_r, sessions_p count only graded ledgers.
+        # If there are ledgers but none belong to a graded task, omit these (unmeasured).
+        if graded_ledgers:
+            m = len({str(g.get("task_id", i)) for i, g in enumerate(graded_ledgers)})
+            metrics.append(
+                _metric(
+                    "cost_usd_micro",
+                    "usd_micro",
+                    "lower_better",
+                    # What the ledger records, plus the selector's spend, which it records outside.
+                    sum(
+                        round((float(g.get("usd") or 0.0) + float(g.get("selection_usd") or 0.0)) * 1_000_000)
+                        for g in graded_ledgers
+                    ),
+                    now=now,
+                    sample_size=m,
+                    method_id=METHOD_LEDGER,
+                )
             )
-        )
-        metrics.append(
-            _metric(
-                "rollouts_r",
-                "count",
-                "none",
-                sum(int(g.get("R") or 0) for g in ledgers),
-                now=now,
-                sample_size=m,
-                method_id=METHOD_LEDGER,
+            metrics.append(
+                _metric(
+                    "rollouts_r",
+                    "count",
+                    "none",
+                    sum(int(g.get("R") or 0) for g in graded_ledgers),
+                    now=now,
+                    sample_size=m,
+                    method_id=METHOD_LEDGER,
+                )
             )
-        )
-        metrics.append(
-            _metric(
-                "sessions_p",
-                "count",
-                "none",
-                sum(int(g.get("P") or 0) for g in ledgers),
-                now=now,
-                sample_size=m,
-                method_id=METHOD_LEDGER,
+            metrics.append(
+                _metric(
+                    "sessions_p",
+                    "count",
+                    "none",
+                    sum(int(g.get("P") or 0) for g in graded_ledgers),
+                    now=now,
+                    sample_size=m,
+                    method_id=METHOD_LEDGER,
+                )
             )
-        )
+        # ungraded_cost_usd_micro: summed cost of ledgers whose task is not graded.
+        if ungraded_ledgers:
+            m_un = len({str(g.get("task_id", i)) for i, g in enumerate(ungraded_ledgers)})
+            metrics.append(
+                _metric(
+                    "ungraded_cost_usd_micro",
+                    "usd_micro",
+                    "lower_better",
+                    sum(
+                        round((float(g.get("usd") or 0.0) + float(g.get("selection_usd") or 0.0)) * 1_000_000)
+                        for g in ungraded_ledgers
+                    ),
+                    now=now,
+                    sample_size=m_un,
+                    method_id=METHOD_LEDGER,
+                )
+            )
 
     if fell_back is not None:
         metrics.append(
@@ -343,7 +366,7 @@ def build(
                 "lower_better",
                 int(fell_back),
                 now=now,
-                sample_size=len({r.task_id for r in rows}),
+                sample_size=len({r.task_id for r in graded}),
                 method_id=METHOD_SCHEDULE,
             )
         )

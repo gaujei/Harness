@@ -725,3 +725,106 @@ def test_a_write_that_fails_leaves_no_new_folder(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         M.write(tmp_path / "out", _doc())
     assert not (tmp_path / "out").exists()
+
+
+# ---- scoped metrics: graded-only cost, ungraded_cost_usd_micro ----------------------------
+
+def _row_graded(task, passed, total, *, label="agg1", base=False, all_pass=False, k=1, mode="agg"):
+    return Scored(
+        task_id=task,
+        mode=mode,
+        k=k,
+        label=label,
+        run_id="r-" + task,
+        chosen_is_base=base,
+        n_passed=passed,
+        n_criteria=total,
+        all_pass=all_pass,
+    )
+
+
+def _row_ungraded(task, *, label="agg1", base=False, all_pass=False, k=1, mode="agg"):
+    return Scored(
+        task_id=task,
+        mode=mode,
+        k=k,
+        label=label,
+        run_id="r-" + task,
+        chosen_is_base=base,
+        n_passed=None,
+        n_criteria=None,
+        all_pass=all_pass,
+    )
+
+
+def test_ungraded_ledgers_excluded_from_cost_and_appear_in_ungraded_cost():
+    """Ledgers for ungraded tasks are excluded from cost_usd_micro / rollouts_r / sessions_p
+    but their summed spend appears in ungraded_cost_usd_micro."""
+    rows = [
+        _row_graded("g/task-a", 1, 2),
+        _row_ungraded("u/task-b"),
+    ]
+    ledgers = [
+        {"task_id": "g/task-a", "R": 4, "P": 3, "usd": 0.5, "selection_usd": 0.1},
+        {"task_id": "u/task-b", "R": 2, "P": 1, "usd": 0.3, "selection_usd": 0.05},
+    ]
+    m = _by_name(_doc(rows=rows, ledgers=ledgers))
+    # graded ledger only: 0.5 + 0.1 = 0.6 → 600_000
+    assert m["cost_usd_micro"]["points"][0]["value"] == 600_000
+    assert m["rollouts_r"]["points"][0]["value"] == 4
+    assert m["sessions_p"]["points"][0]["value"] == 3
+    # ungraded ledger: 0.3 + 0.05 = 0.35 → 350_000
+    assert m["ungraded_cost_usd_micro"]["points"][0]["value"] == 350_000
+    assert m["ungraded_cost_usd_micro"]["sample_size"] == 1
+
+
+def test_no_graded_ledger_omits_cost_but_emits_ungraded_cost():
+    """When ledgers exist but none belong to a graded task, cost_usd_micro / rollouts_r /
+    sessions_p are omitted; ungraded_cost_usd_micro is still emitted."""
+    rows = [_row_ungraded("u/task-x")]
+    ledgers = [
+        {"task_id": "u/task-x", "R": 3, "P": 2, "usd": 0.75, "selection_usd": 0.25},
+    ]
+    m = _by_name(_doc(rows=rows, ledgers=ledgers))
+    assert "cost_usd_micro" not in m
+    assert "rollouts_r" not in m
+    assert "sessions_p" not in m
+    # 0.75 + 0.25 = 1.0 → 1_000_000
+    assert m["ungraded_cost_usd_micro"]["points"][0]["value"] == 1_000_000
+    assert m["ungraded_cost_usd_micro"]["sample_size"] == 1
+
+
+def test_fell_back_and_domains_ignore_ungraded_tasks():
+    """fell_back count and domains are collected only from summaries whose task is graded."""
+    rows = [
+        _row_graded("g/task-a", 1, 2),
+        _row_ungraded("u/task-b"),
+    ]
+    # ledgers for both tasks (build filters them)
+    ledgers = [
+        {"task_id": "g/task-a", "R": 4, "P": 3, "usd": 0.5},
+        {"task_id": "u/task-b", "R": 2, "P": 1, "usd": 0.3},
+    ]
+    m = _by_name(_doc(rows=rows, ledgers=ledgers, fell_back=5))
+    # fell_back is passed through from _read_summaries which already filtered;
+    # here we test that the sample_size uses only graded tasks
+    assert m["fell_back"]["sample_size"] == 1  # only g/task-a is graded
+    assert m["fell_back"]["points"][0]["value"] == 5
+
+
+def test_multiple_ungraded_ledgers_same_task():
+    """Multiple ledgers for the same ungraded task count once in sample_size."""
+    rows = [
+        _row_graded("g/task-a", 1, 2),
+        _row_ungraded("u/task-b"),
+    ]
+    ledgers = [
+        {"task_id": "g/task-a", "R": 4, "P": 3, "usd": 0.5},
+        {"task_id": "u/task-b", "R": 2, "P": 1, "usd": 0.3},
+        {"task_id": "u/task-b", "R": 1, "P": 1, "usd": 0.2},  # same ungraded task
+    ]
+    m = _by_name(_doc(rows=rows, ledgers=ledgers))
+    # ungraded: two ledgers for same task → sample_size = 1
+    assert m["ungraded_cost_usd_micro"]["sample_size"] == 1
+    # cost: 0.3 + 0.2 = 0.5 → 500_000
+    assert m["ungraded_cost_usd_micro"]["points"][0]["value"] == 500_000
