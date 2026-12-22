@@ -35,6 +35,7 @@ _FORWARDED = {
     "run": "run_sweep",
     "judge": "judge",
     "report": "report",
+    "backend-report": "backend_report",
     "metrics": "metrics",
     "setup": "setup",
     "check": "check",
