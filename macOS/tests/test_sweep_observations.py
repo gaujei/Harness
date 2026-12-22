@@ -24,7 +24,7 @@ def test_sweep_aggregates_available_mode_counts(tmp_path, monkeypatch):
                                 library_root=tmp_path, modes=["agg", "seq"])
     assert result["observation_counts"]["agg"]["baseline"]["delivered"] == 2
     assert result["observation_counts"]["agg"]["candidates"]["missing"] == 2
-    assert result["observation_tasks"] == {"agg": 2}
+    assert result["observation_tasks"] == {"agg": 2, "seq": 0}
     assert "seq" not in result["observation_counts"]
 
 

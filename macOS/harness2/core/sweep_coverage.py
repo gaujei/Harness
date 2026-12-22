@@ -1,4 +1,5 @@
 """Aggregate observation coverage across sweep domains."""
+from .coverage_summary import coverage_summary
 from .observation_totals import sum_observation_counts
 
 
@@ -39,5 +40,6 @@ def summarize_coverage(rows, modes, domain_task_counts):
             totals[mode] = sum_observation_counts(items)
             known[mode] = n
         unknown[mode] = sum(domain_task_counts.values()) - n
+    known, unknown = coverage_summary(known, unknown, modes)
     return {"observation_counts": totals, "observation_tasks": known,
             "observation_unknown_tasks": unknown}

@@ -13,7 +13,7 @@ def test_failed_and_absent_domains_are_unknown():
             {"domain": "b", "error": "failed"}]
     original = copy.deepcopy(rows)
     result = summarize_coverage(rows, ["agg", "seq"], {"a": 3, "b": 2, "c": 1})
-    assert result["observation_tasks"] == {"agg": 1}
+    assert result["observation_tasks"] == {"agg": 1, "seq": 0}
     assert result["observation_unknown_tasks"] == {"agg": 5, "seq": 6}
     assert result["observation_counts"]["agg"] == counts
     assert rows == original
