@@ -130,12 +130,14 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, UnicodeError, json.JSONDecodeError):
         sweep = None
     if (isinstance(sweep, dict) and sweep.get("benchmark") == args.bench
-            and sweep.get("seed") == args.seed and ks == [sweep.get("k")]):
+            and sweep.get("seed") == args.seed and type(sweep.get("k")) is int
+            and sweep["k"] in ks):
         scoped = dict(sweep)
         scoped["modes"] = list(modes)
         coverage = format_coverage(scoped)
         if coverage:
-            text += "\n\n" + coverage
+            label = f"\nSweep k={sweep['k']}\n" if len(ks) > 1 else ""
+            text += "\n\n" + label + coverage
     out = root / "report.txt"
     out.write_text(text + "\n", encoding="utf-8")
     print(text)
