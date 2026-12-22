@@ -43,3 +43,27 @@ def test_discover_jb_lists_profession_task_ids(tmp_path, monkeypatch):
         "civil_engineers/task1": "civil_engineers",
         "civil_engineers/task2": "civil_engineers",
     }
+
+
+def test_discover_jb_preserves_prefix_filter(tmp_path, monkeypatch):
+    root = tmp_path / "jb"
+    _make(root, "dataset/main/engineers/task1")
+    _make(root, "dataset/main/lawyers/task1")
+    monkeypatch.setattr(config, "jb_repo", lambda: root)
+    assert tasks.discover("jb", "engineers") == {"engineers/task1": "engineers"}
+
+
+def test_discover_json_subset_uses_directory(tmp_path, monkeypatch):
+    root = tmp_path / "bench"
+    main = root / "dataset" / "main"
+    (main / "office").mkdir(parents=True)
+    (main / "web").mkdir()
+    for path in (main / "root.json", main / "office" / "task1.json",
+                 main / "web" / "task2.json"):
+        path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config, "lab_repo", lambda: root)
+    monkeypatch.setattr(config, "wb_repo", lambda: root)
+    for bench in ("lab", "wb"):
+        assert tasks.discover(bench, "office") == {"task1": bench}
+        assert tasks.discover(bench, "missing") == {}
+        assert tasks.discover(bench) == {"root": bench}

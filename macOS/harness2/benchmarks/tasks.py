@@ -76,6 +76,8 @@ def discover(bench: str, subset: str | None = None) -> dict[str, str]:
         tasks = discover_jb(config.jb_repo() / "dataset" / "main")
     elif bench == "lab":
         root = config.lab_repo() / "dataset" / "main"
+        if subset:
+            root = root / subset
         tasks = {
             p.stem: "lab"
             for p in sorted(root.glob("*.json"))
@@ -83,6 +85,8 @@ def discover(bench: str, subset: str | None = None) -> dict[str, str]:
         }
     elif bench == "wb":
         root = config.wb_repo() / "dataset" / "main"
+        if subset:
+            root = root / subset
         tasks = {
             p.stem: "wb"
             for p in sorted(root.glob("*.json"))
@@ -91,7 +95,7 @@ def discover(bench: str, subset: str | None = None) -> dict[str, str]:
     else:
         tasks = {}
 
-    if subset:
+    if subset and bench == "jb":
         tasks = {k: v for k, v in tasks.items() if k.startswith(subset)}
 
     return dict(sorted(tasks.items()))
