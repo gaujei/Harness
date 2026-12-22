@@ -17,8 +17,8 @@
 macOS adaptation notes (CLI-C):
     - `--bench demo` runs the dependency checks and exits 0 only when every required check
       passes. A configured model (`--model` or HARNESS2_IMPROVER_MODEL) must also be served.
-    - `--bench jb|lab|wb` checks upstream benchmark installs, which are upstream-only on macOS
-      (BENCH-B). They print a message and exit with status 2.
+    - `--bench jb` checks an existing JobBench dataset.
+    - `--bench lab|wb --dataset PATH` checks top-level JSON files only, without running tasks.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--bench", choices=("demo", "jb", "lab", "wb"), required=True)
     p.add_argument("--subset", choices=("office", "web", "code"))
-    p.add_argument("--dataset", type=Path, help="existing JobBench dataset directory")
+    p.add_argument("--dataset", type=Path, help="existing dataset directory (required for wb/lab JSON checks)")
     p.add_argument("--judge", action="store_true", help="also check JobBench judge prerequisites")
     p.add_argument("--substrate", choices=("oc", "cx"), default="oc")
     p.add_argument(
@@ -50,6 +50,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
+    if args.bench in ("wb", "lab"):
+        if args.dataset is None or args.judge:
+            print("wb/lab checks require --dataset and do not support --judge", file=sys.stderr)
+            return 2
+        from ..platform.task_json_checks import inspect_task_json
+
+        facts = inspect_task_json(args.dataset)
+        checks = [deps.Check(f"{args.bench}-dataset",
+                            facts["present"] and facts["task_count"] > 0
+                            and facts["invalid_count"] == 0,
+                            f'{facts["task_count"]} JSON files, {facts["invalid_count"]} invalid')]
+        if args.json:
+            print(json.dumps(deps.report_json(checks), ensure_ascii=False, indent=1, sort_keys=True))
+            return deps.exit_code(checks)
+        return deps.print_report(checks)
     if args.bench not in ("demo", "jb"):
         print(
             f"--bench {args.bench} is upstream-only on macOS (needs the upstream dataset/ tree); "

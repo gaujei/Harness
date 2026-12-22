@@ -155,9 +155,9 @@ def test_check_demo_fails_when_lm_studio_is_down(monkeypatch, fake_opencode, cap
     assert "[FAIL] lm-studio" in capsys.readouterr().out
 
 
-def test_check_refuses_upstream_bench(capsys):
+def test_check_requires_dataset_for_upstream_bench(capsys):
     assert check_cli.main(["--bench", "lab"]) == 2
-    assert "upstream-only" in capsys.readouterr().err
+    assert "--dataset" in capsys.readouterr().err
 
 
 def test_setup_demo_reports_dependencies(healthy_env):
