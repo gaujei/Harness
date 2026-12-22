@@ -40,6 +40,7 @@ from typing import Callable, Sequence
 from . import context, prompts
 from . import tree as harness_tree
 from .ledger import Ledger
+from .trajectory_contrast import compare_observations
 from .trajectory_evidence import summarize_trajectory
 from .proposer import Proposer, ProposerError
 from .spec import BenchmarkAdapter, RunView, resolve_prompts
@@ -92,6 +93,7 @@ class ModeResult:
     ledger: Ledger | None = None
     similarity: dict | None = None
     errors: list[str] = field(default_factory=list)
+    baseline_labels: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -106,8 +108,10 @@ class ModeResult:
         return [s.label for s in self.stages if s.fell_back]
 
     def to_dict(self) -> dict:
+        trajectory = summarize_trajectory(self.stages, self.rollouts, self.finals)
+        trajectory["contrast"] = compare_observations(self.rollouts, self.baseline_labels, self.finals)
         return {
-            "trajectory": summarize_trajectory(self.stages, self.rollouts, self.finals),
+            "trajectory": trajectory,
             "mode": self.mode,
             "task_id": self.task_id,
             "k": self.k,
@@ -402,7 +406,7 @@ def run_parallel(
     ledger = Ledger(mode="agg", task_id=task_id, k=k)
     for r in base:
         ledger.rollout(r.label)
-    result = ModeResult(mode="agg", task_id=task_id, k=k, ledger=ledger)
+    result = ModeResult(mode="agg", task_id=task_id, k=k, ledger=ledger, baseline_labels=[r.label for r in base])
     result.rollouts.update({r.label: r for r in base})
     ctx_dir = work_dir / "context"
     benchmark_prompts = resolve_prompts(adapter, task_id)
@@ -511,7 +515,7 @@ def run_sequential(
     ledger = Ledger(mode="seq", task_id=task_id, k=k)
     for r in base:
         ledger.rollout(r.label)
-    result = ModeResult(mode="seq", task_id=task_id, k=k, ledger=ledger)
+    result = ModeResult(mode="seq", task_id=task_id, k=k, ledger=ledger, baseline_labels=[r.label for r in base])
     result.rollouts.update({r.label: r for r in base})
     ctx_dir = work_dir / "context"
     benchmark_prompts = resolve_prompts(adapter, task_id)
