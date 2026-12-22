@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         from ..platform.task_json_checks import inspect_task_json
 
-        facts = inspect_task_json(args.dataset)
+        dataset = args.dataset / args.subset if args.subset else args.dataset
+        facts = inspect_task_json(dataset)
         checks = [deps.Check(f"{args.bench}-dataset",
                             facts["present"] and facts["task_count"] > 0
                             and facts["invalid_count"] == 0,
