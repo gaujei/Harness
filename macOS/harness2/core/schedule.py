@@ -46,6 +46,7 @@ from typing import Mapping, Sequence
 
 from . import library as library_store
 from .observation_totals import sum_observation_counts
+from .sweep_coverage import summarize_coverage
 from .observation_recovery import recover_legacy_counts
 from . import recursion, runmark, selection
 from . import tree as harness_tree
@@ -951,23 +952,9 @@ def run_sweep(
                 rows.append(f.result())
             except Exception as exc:
                 rows.append({"domain": futs[f], "error": f"{type(exc).__name__}: {exc}"})
-    observation_counts = {}
-    observation_tasks = {}
-    for mode in modes:
-        items = [row["observation_counts"][mode] for row in rows
-                 if mode in (row.get("observation_counts") or {})]
-        if items:
-            observation_counts[mode] = sum_observation_counts(items)
-            observation_tasks[mode] = sum(
-                (row.get("observation_tasks") or {}).get(mode, 0) for row in rows
-            )
+    coverage = summarize_coverage(rows, modes, {d: len(ts) for d, ts in ordered_tasks.items()})
     return {
-        "observation_counts": observation_counts,
-        "observation_tasks": observation_tasks,
-        "observation_unknown_tasks": {
-            mode: sum((row.get("observation_unknown_tasks") or {}).get(mode, 0) for row in rows)
-            for mode in modes
-        },
+        **coverage,
         "schema_version": JSON_SCHEMA_VERSION,
         "benchmark": adapter.spec.name,
         "substrate": adapter.substrate.name,
