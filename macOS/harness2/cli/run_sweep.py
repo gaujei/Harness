@@ -40,6 +40,7 @@ from pathlib import Path
 
 from ..core.schedule import run_sweep, task_stream
 from . import _common as C
+from .coverage_format import format_coverage
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -170,6 +171,9 @@ def main(argv: list[str] | None = None) -> int:
         f"Local sweep: {done} tasks completed; {failed} failed; {errors} domain errors. "
         f"{report}"
     )
+    coverage = format_coverage(result)
+    if coverage:
+        print(coverage)
     return int(failed > 0 or errors > 0)
 
 
