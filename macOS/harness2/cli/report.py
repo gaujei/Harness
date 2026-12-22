@@ -39,6 +39,7 @@ from ..core import report as report_core
 from . import _common as C
 from . import judge as judge_cli
 from .coverage_format import format_coverage
+from .observation_state_format import format_observation_states
 
 TITLES = {"demo": "Demo", "jb": "JobBench"}
 _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
@@ -134,7 +135,9 @@ def main(argv: list[str] | None = None) -> int:
             and sweep["k"] in ks):
         scoped = dict(sweep)
         scoped["modes"] = list(modes)
-        coverage = format_coverage(scoped)
+        coverage = "\n".join(filter(None, (
+            format_coverage(scoped), format_observation_states(scoped, modes),
+        )))
         if coverage:
             label = f"\nSweep k={sweep['k']}\n" if len(ks) > 1 else ""
             text += "\n\n" + label + coverage

@@ -13,6 +13,8 @@ def test_report_optional_sweep_coverage(tmp_path, monkeypatch, capsys, sweep):
     (ns / report.judge_cli.JUDGED).write_text("[]", encoding="utf-8")
     data = {"benchmark": "demo", "k": 1, "seed": None, "modes": ["agg"],
             "observation_tasks": {"agg": 2}, "observation_unknown_tasks": {"agg": 1}}
+    states = {"delivered": 2, "not_delivered": 0, "failed": 0, "missing": 1}
+    data["observation_counts"] = {"agg": {"baseline": states, "candidates": states}}
     if sweep == "other":
         data["k"] = 2
     if sweep != "missing":
@@ -29,3 +31,5 @@ def test_report_optional_sweep_coverage(tmp_path, monkeypatch, capsys, sweep):
     assert ("Observations agg: 2 known, 1 unknown" in text) == (sweep == "valid")
     if sweep == "valid":
         assert "Observations agg: 2 known, 1 unknown" in stdout
+        assert "Observations agg baseline: delivered=2" in text
+        assert "Observations agg candidates: delivered=2" in stdout
