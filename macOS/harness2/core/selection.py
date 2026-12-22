@@ -38,6 +38,7 @@ from typing import Callable, Sequence, TypeVar
 from . import context
 from . import prompts as P
 from .proposer import Proposer, ProposerError
+from .reflection_evidence import write_contrast
 from .spec import BenchmarkAdapter, BenchPrompts, RunView, resolve_prompts
 
 _CHOICE = re.compile(r"```choice\s*\n?\s*([A-Za-z0-9_-]+)\s*\n?\s*```", re.S)
@@ -419,6 +420,8 @@ def reflect_adoption(
     prop: Proposer,
     work_dir: Path,
     decisions: dict[str, str] | None = None,
+    baseline_labels: list[str] | None = None,
+    final_labels: list[str] | None = None,
 ) -> dict:
     """Learn from harness edits, decisions, trajectories, and deliverables after adoption."""
     chosen = candidates.get(sel.chosen_label)
@@ -439,6 +442,8 @@ def reflect_adoption(
         ],
         decisions=decisions,
     )
+    if baseline_labels is not None and final_labels is not None:
+        write_contrast(root, candidates, baseline_labels, final_labels)
     shutil.copytree(adapter.base_harness(), root / "base_harness")
     (root / "adoption.json").write_text(
         json.dumps(
@@ -482,7 +487,9 @@ def _distil(
             "context/adoption.json maps any anonymous IDs in that reasoning to rollout labels. "
             "Compare context/harness/ with context/base_harness/ and the candidates in "
             "context/pool/. Read the decisions and execution contrasts before writing.\n\n"
-            + layout,
+            + layout
+            + ("\ncontext/contrast.json           observed baseline and final delivery states"
+               if (root / "contrast.json").is_file() else ""),
         ]
     )
     exp_root = root.with_name(root.name + ".experience")
