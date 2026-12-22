@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from . import library as library_store
+from .observation_totals import sum_observation_counts
 from . import recursion, runmark, selection
 from . import tree as harness_tree
 from .proposer import Proposer
@@ -777,6 +778,7 @@ def run_domain(
         "failed": 0,
         "tasks": [],
     }
+    observation_items = {mode: [] for mode in modes}
     for i, tid in enumerate(task_ids, 1):
         try:
             for lib in libs.values():
@@ -795,6 +797,16 @@ def run_domain(
                 selector_prop=selector_prop,
                 pool_policy=pool_policy,
             )
+            task_observations = {}
+            for mode in modes:
+                contrast = ((r.modes.get(mode) or {}).get("trajectory") or {}).get("contrast")
+                if contrast is not None:
+                    counts = contrast.get("counts")
+                    # Validate each observation before including it in the domain total.
+                    sum_observation_counts([counts])
+                    task_observations[mode] = counts
+            for mode, counts in task_observations.items():
+                observation_items[mode].append(counts)
             if r.status in ("ok", "skipped"):
                 out["done"] += 1
                 row = {"task": tid, "status": r.status, "library_entries_before": before}
@@ -812,6 +824,13 @@ def run_domain(
         out["tasks"].append(row)
         err = f"  :: {row['error']}" if row.get("error") else ""
         print(f"  [{domain}] {i}/{len(task_ids)} {row['status']:<12} {tid}{err}", flush=True)
+    out["observation_counts"] = {
+        mode: sum_observation_counts(items)
+        for mode, items in observation_items.items() if items
+    }
+    out["observation_tasks"] = {
+        mode: len(items) for mode, items in observation_items.items() if items
+    }
     return out
 
 
@@ -915,7 +934,19 @@ def run_sweep(
                 rows.append(f.result())
             except Exception as exc:
                 rows.append({"domain": futs[f], "error": f"{type(exc).__name__}: {exc}"})
+    observation_counts = {}
+    observation_tasks = {}
+    for mode in modes:
+        items = [row["observation_counts"][mode] for row in rows
+                 if mode in (row.get("observation_counts") or {})]
+        if items:
+            observation_counts[mode] = sum_observation_counts(items)
+            observation_tasks[mode] = sum(
+                (row.get("observation_tasks") or {}).get(mode, 0) for row in rows
+            )
     return {
+        "observation_counts": observation_counts,
+        "observation_tasks": observation_tasks,
         "schema_version": JSON_SCHEMA_VERSION,
         "benchmark": adapter.spec.name,
         "substrate": adapter.substrate.name,
