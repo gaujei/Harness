@@ -46,6 +46,7 @@ from typing import Mapping, Sequence
 
 from . import library as library_store
 from .observation_totals import sum_observation_counts
+from .observation_recovery import recover_legacy_counts
 from . import recursion, runmark, selection
 from . import tree as harness_tree
 from .proposer import Proposer
@@ -749,6 +750,22 @@ def run_task(
     return res
 
 
+
+def _recover_observation_counts(record: dict, base: list) -> dict | None:
+    """Use recorded contrasts, or reconstruct them from legacy trajectories."""
+    trajectory = record.get("trajectory") or {}
+    if not isinstance(trajectory, dict):
+        return None
+    contrast = trajectory.get("contrast")
+    if contrast is not None:
+        if not isinstance(contrast, dict):
+            return None
+        counts = contrast.get("counts")
+        sum_observation_counts([counts])
+        return counts
+    return recover_legacy_counts(trajectory, base)
+
+
 def run_domain(
     domain: str,
     task_ids: Sequence[str],
@@ -799,11 +816,8 @@ def run_domain(
             )
             task_observations = {}
             for mode in modes:
-                contrast = ((r.modes.get(mode) or {}).get("trajectory") or {}).get("contrast")
-                if contrast is not None:
-                    counts = contrast.get("counts")
-                    # Validate each observation before including it in the domain total.
-                    sum_observation_counts([counts])
+                counts = _recover_observation_counts(r.modes.get(mode) or {}, getattr(r, "base", []))
+                if counts is not None:
                     task_observations[mode] = counts
             for mode, counts in task_observations.items():
                 observation_items[mode].append(counts)
@@ -830,6 +844,9 @@ def run_domain(
     }
     out["observation_tasks"] = {
         mode: len(items) for mode, items in observation_items.items() if items
+    }
+    out["observation_unknown_tasks"] = {
+        mode: len(task_ids) - len(items) for mode, items in observation_items.items()
     }
     return out
 
@@ -947,6 +964,10 @@ def run_sweep(
     return {
         "observation_counts": observation_counts,
         "observation_tasks": observation_tasks,
+        "observation_unknown_tasks": {
+            mode: sum((row.get("observation_unknown_tasks") or {}).get(mode, 0) for row in rows)
+            for mode in modes
+        },
         "schema_version": JSON_SCHEMA_VERSION,
         "benchmark": adapter.spec.name,
         "substrate": adapter.substrate.name,

@@ -43,3 +43,22 @@ def test_domain_collects_task_observations(tmp_path, monkeypatch):
                                  runs_root=tmp_path, library_root=tmp_path, modes=["agg"])
     assert result["observation_tasks"] == {"agg": 1}
     assert result["observation_counts"]["agg"]["baseline"]["missing"] == 1
+
+
+def test_recover_legacy_trajectory():
+    record = {"trajectory": {
+        "rollouts": [{"label": "base1", "ok": True, "delivered": False},
+                     {"label": "agg1", "ok": True, "delivered": True}],
+        "finals": ["agg1"],
+    }}
+    counts = schedule._recover_observation_counts(record, [{"label": "base1"}])
+    assert counts["baseline"]["not_delivered"] == 1
+    assert counts["candidates"]["delivered"] == 1
+
+
+def test_unrecoverable_legacy_is_unknown():
+    assert schedule._recover_observation_counts({"ok": True}, []) is None
+    assert schedule._recover_observation_counts(
+        {"trajectory": {"rollouts": [{"label": "x"}], "finals": ["x"]}},
+        [{"label": "base1"}],
+    ) is None
