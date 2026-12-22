@@ -40,6 +40,7 @@ from . import prompts as P
 from .proposer import Proposer, ProposerError
 from .reflection_evidence import write_contrast
 from .spec import BenchmarkAdapter, BenchPrompts, RunView, resolve_prompts
+from .trajectory_contrast import compare_observations
 
 _CHOICE = re.compile(r"```choice\s*\n?\s*([A-Za-z0-9_-]+)\s*\n?\s*```", re.S)
 _WHY = re.compile(r"<why>(.*?)</why>", re.S)
@@ -462,6 +463,10 @@ def reflect_adoption(
     experience = _distil(
         task_id, sel, candidates, adapter=adapter, prop=prop, root=root, layout=evidence.layout
     )
+    if experience and baseline_labels is not None and final_labels is not None:
+        experience["observed_counts"] = compare_observations(
+            candidates, baseline_labels, final_labels
+        )["counts"]
     sel.experience = experience
     _persist(sel, Path(work_dir) / "selection" / f"{sel.mode}{sel.k}", str(chosen.run_dir))
     return experience

@@ -145,7 +145,7 @@ def test_reflection_receives_contrast_in_copied_context(tmp_path, monkeypatch):
         def call(self, mission, workspace, label):
             seen["mission"] = mission
             seen["contrast"] = json.loads((workspace / "contrast.json").read_text(encoding="utf-8"))
-            return SimpleNamespace(text="", cost_usd=0)
+            return SimpleNamespace(text="<experience>\ncue: when needed\nlesson: use checks\nevidence: observed\n</experience>", cost_usd=0)
 
     adapter = SimpleNamespace(
         base_harness=lambda: base,
@@ -163,3 +163,4 @@ def test_reflection_receives_contrast_in_copied_context(tmp_path, monkeypatch):
     assert "context/contrast.json" in seen["mission"]
     assert seen["contrast"]["baseline"][0]["state"] == "not_delivered"
     assert seen["contrast"]["candidates"][0]["state"] == "delivered"
+    assert sel.experience["observed_counts"]["candidates"]["delivered"] == 1

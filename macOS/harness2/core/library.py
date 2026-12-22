@@ -36,6 +36,7 @@ from typing import Sequence
 from . import context
 from . import tree as harness_tree
 from .tree import SurfaceSpec
+from .observation_notes import format_observation_counts
 
 
 def slug(task_id: str) -> str:
@@ -153,6 +154,9 @@ class Library:
                 if exp.get(f)
             ]
             lines += [""]
+        observations = format_observation_counts({"counts": exp.get("observed_counts")})
+        if observations:
+            lines += ["## Observed rollout counts", "", observations, ""]
         (d / "EXPERIENCE.md").write_text("\n".join(lines), encoding="utf-8")
         self.rebuild_index()
         return d

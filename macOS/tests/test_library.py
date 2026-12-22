@@ -156,3 +156,22 @@ def test_entry_dir_separators_stay_inside(tmp_path):
     lib.add("../evil", HARNESS, experience=EXPERIENCE)
     assert lib.entries() == ["..__evil"]
     assert not (lib.dir / "evil").exists()
+
+
+def test_library_preserves_valid_observed_counts(tmp_path):
+    lib = _lib(tmp_path)
+    counts = {
+        "baseline": {"missing": 0, "failed": 1, "not_delivered": 0, "delivered": 2},
+        "candidates": {"missing": 1, "failed": 0, "not_delivered": 0, "delivered": 2},
+    }
+    d = lib.add("t1", HARNESS, experience={**EXPERIENCE, "observed_counts": counts})
+    text = (d / "EXPERIENCE.md").read_text(encoding="utf-8")
+    assert "## Observed rollout counts" in text
+    assert "### Baseline" in text and "### Candidates" in text
+    assert "| failed | 1 |" in text
+
+
+def test_library_omits_invalid_observed_counts(tmp_path):
+    lib = _lib(tmp_path)
+    d = lib.add("t1", HARNESS, experience={**EXPERIENCE, "observed_counts": {"baseline": True}})
+    assert "## Observed rollout counts" not in (d / "EXPERIENCE.md").read_text(encoding="utf-8")
