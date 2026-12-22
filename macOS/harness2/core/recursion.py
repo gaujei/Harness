@@ -40,6 +40,7 @@ from typing import Callable, Sequence
 from . import context, prompts
 from . import tree as harness_tree
 from .ledger import Ledger
+from .trajectory_evidence import summarize_trajectory
 from .proposer import Proposer, ProposerError
 from .spec import BenchmarkAdapter, RunView, resolve_prompts
 
@@ -106,6 +107,7 @@ class ModeResult:
 
     def to_dict(self) -> dict:
         return {
+            "trajectory": summarize_trajectory(self.stages, self.rollouts, self.finals),
             "mode": self.mode,
             "task_id": self.task_id,
             "k": self.k,
