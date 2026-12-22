@@ -136,7 +136,7 @@ class TestCLICommands:
         """cli.check.main() refuses upstream-only benches (CLI-C, BENCH-B)."""
         from harness2.cli.check import main
 
-        result = main(["--bench", "jb"])
+        result = main(["--bench", "lab"])
         assert result == 2
 
     def test_demo_main_succeeds(self, tmp_path):
@@ -164,7 +164,7 @@ class TestCLICommands:
         """cli.setup.main() refuses upstream-only installs (CLI-C, BENCH-B)."""
         from harness2.cli.setup import main
 
-        result = main(["jb"])
+        result = main(["lab"])
         assert result == 2
 
     def test_bridge_main_returns_nonzero(self):

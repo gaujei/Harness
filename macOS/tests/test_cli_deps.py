@@ -156,7 +156,7 @@ def test_check_demo_fails_when_lm_studio_is_down(monkeypatch, fake_opencode, cap
 
 
 def test_check_refuses_upstream_bench(capsys):
-    assert check_cli.main(["--bench", "jb"]) == 2
+    assert check_cli.main(["--bench", "lab"]) == 2
     assert "upstream-only" in capsys.readouterr().err
 
 
@@ -165,7 +165,7 @@ def test_setup_demo_reports_dependencies(healthy_env):
 
 
 def test_setup_refuses_upstream_install(capsys):
-    assert setup_cli.main(["jb"]) == 2
+    assert setup_cli.main(["lab"]) == 2
     assert "upstream-only" in capsys.readouterr().err
 
 

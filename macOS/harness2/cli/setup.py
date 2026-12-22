@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from ..platform import deps
 
@@ -34,6 +35,8 @@ SUPPORTED_BENCH = "demo"
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("benchmark", choices=("demo", "jb", "lab", "wb"))
+    p.add_argument("--dataset", type=Path, help="existing JobBench dataset directory")
+    p.add_argument("--judge", action="store_true", help="also check JobBench judge prerequisites")
     p.add_argument(
         "--subset",
         choices=("office", "web", "code"),
@@ -53,15 +56,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.subset and args.benchmark != "wb":
         p.error("--subset only applies to wb")
 
-    if args.benchmark != SUPPORTED_BENCH:
+    if args.benchmark not in ("demo", "jb"):
         print(
             f"{args.benchmark} setup is upstream-only on macOS (needs the upstream dataset/ "
             f"tree and tool pins); use --bench {SUPPORTED_BENCH}.",
             file=sys.stderr,
         )
         return 2
-    print("== local dependencies (demo needs nothing to install) ==")
-    return deps.print_report(deps.local_checks(model=args.model))
+    checks = deps.local_checks(model=args.model)
+    if args.benchmark == "jb":
+        from ..platform.jobbench_checks import jobbench_checks
+
+        checks.extend(jobbench_checks(args.dataset, judge=args.judge))
+    print("== local dependencies ==")
+    return deps.print_report(checks)
 
 
 if __name__ == "__main__":

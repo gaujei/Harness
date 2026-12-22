@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from ..platform import deps
 
@@ -36,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--bench", choices=("demo", "jb", "lab", "wb"), required=True)
     p.add_argument("--subset", choices=("office", "web", "code"))
+    p.add_argument("--dataset", type=Path, help="existing JobBench dataset directory")
+    p.add_argument("--judge", action="store_true", help="also check JobBench judge prerequisites")
     p.add_argument("--substrate", choices=("oc", "cx"), default="oc")
     p.add_argument(
         "--model", default=None, help="model ID to verify (default: HARNESS2_IMPROVER_MODEL)"
@@ -47,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
-    if args.bench != SUPPORTED_BENCH:
+    if args.bench not in ("demo", "jb"):
         print(
             f"--bench {args.bench} is upstream-only on macOS (needs the upstream dataset/ tree); "
             f"use --bench {SUPPORTED_BENCH}.",
@@ -55,6 +58,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     checks = deps.local_checks(model=args.model)
+    if args.bench == "jb":
+        from ..platform.jobbench_checks import jobbench_checks
+
+        checks.extend(jobbench_checks(args.dataset, judge=args.judge))
     if args.json:
         print(json.dumps(deps.report_json(checks), ensure_ascii=False, indent=1, sort_keys=True))
         return deps.exit_code(checks)
