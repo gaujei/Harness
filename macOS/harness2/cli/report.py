@@ -38,6 +38,7 @@ from ..core import judge as judge_core
 from ..core import report as report_core
 from . import _common as C
 from . import judge as judge_cli
+from .coverage_format import format_coverage
 
 TITLES = {"demo": "Demo", "jb": "JobBench"}
 _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
@@ -123,6 +124,18 @@ def main(argv: list[str] | None = None) -> int:
 
     seed_note = f", seed {args.seed}" if args.seed is not None else ""
     text = report_core.render(summaries, title=f"{TITLES[args.bench]} sweep{seed_note}", bench=args.bench)
+    # The root may contain a sweep from a different run identity.
+    try:
+        sweep = json.loads((root / "sweep.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        sweep = None
+    if (isinstance(sweep, dict) and sweep.get("benchmark") == args.bench
+            and sweep.get("seed") == args.seed and ks == [sweep.get("k")]):
+        scoped = dict(sweep)
+        scoped["modes"] = list(modes)
+        coverage = format_coverage(scoped)
+        if coverage:
+            text += "\n\n" + coverage
     out = root / "report.txt"
     out.write_text(text + "\n", encoding="utf-8")
     print(text)
