@@ -45,23 +45,47 @@ class HelpFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescript
 
 
 def make_adapter(
-    bench: str, subset: str | None, substrate: str, split_file: Path | None = None
-) -> None:
-    """macOS adaptation: stub — adapter construction requires benchmark modules.
-
-    The one place a CLI turns (--bench, --subset, --substrate) into an adapter.
-    Raises NotImplementedError until benchmark modules (jobbench, workbuddy, lab)
-    are ported on macOS.
-    """
+    bench: str, subset: str | None, substrate: str, split_file: Path | None = None,
+    *, root: Path | None = None, dataset: Path | None = None,
+):
+    """Construct a supported local adapter using the same factory as the CLI."""
     if bench not in BENCHES:
         raise ValueError(f"unknown bench {bench!r}; expected one of {BENCHES}")
     if substrate not in SUBSTRATES:
         raise ValueError(f"unknown substrate {substrate!r}; expected one of {SUBSTRATES}")
-    raise NotImplementedError(
-        f"benchmark adapter for bench={bench!r}, substrate={substrate!r} is not yet "
-        f"portable on macOS; full benchmark integration will be added when substrate "
-        f"adapters (OpencodeSubstrate, CodexSubstrate) are wired up."
-    )
+    if bench not in SUPPORTED_BENCHES or substrate != "oc":
+        raise ValueError(f"unsupported local combination: {bench}/{substrate}")
+    if subset is not None:
+        raise ValueError("--subset is not supported for demo or jb")
+    if root is None:
+        from .. import config
+
+        root = config.ROOT
+    adapter = build_adapter(bench, root, dataset)
+    return with_split(adapter, bench, split_file) if split_file is not None else adapter
+
+
+class _SplitAdapter:
+    """Delegate benchmark operations while selecting tasks from a fixed partition."""
+
+    def __init__(self, adapter, benchmark: str, path: Path):
+        from ..benchmarks.tasks import load_splits
+
+        self._adapter = adapter
+        available = {task: adapter.domain_of(task) for task in adapter.tasks("all")}
+        self._splits = load_splits(available, path, benchmark=benchmark)
+
+    def __getattr__(self, name):
+        return getattr(self._adapter, name)
+
+    def tasks(self, split="all"):
+        if split not in self._splits:
+            raise ValueError(f"unknown split {split!r}")
+        return list(self._splits[split])
+
+
+def with_split(adapter, benchmark: str, path: Path):
+    return _SplitAdapter(adapter, benchmark, path)
 
 
 def not_supported(bench: str) -> str | None:

@@ -51,7 +51,7 @@ def _build_parser() -> argparse.ArgumentParser:
     C.add_run_identity_args(p.add_argument_group("run identity (enters the namespace)"))
     g = p.add_argument_group("run control")
     g.add_argument("--split", choices=("all", "train", "test"), default="all")
-    g.add_argument("--split-file", type=Path, help="upstream-only; not supported on macOS")
+    g.add_argument("--split-file", type=Path, help="JSON partition of task IDs")
     g.add_argument("--workers", type=int, default=1, help="domains to run concurrently")
     g.add_argument(
         "--only-domains", default="", help="comma list restricting the sweep to these domains"
@@ -91,8 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
-    if args.split_file is not None:
-        print("--split-file is upstream-only and not supported on macOS.", file=sys.stderr)
+    if args.split != "all" and args.split_file is None:
+        print("--split train/test requires --split-file", file=sys.stderr)
         return 2
     if args.k < 1:
         print("--k must be positive", file=sys.stderr)
@@ -109,7 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="harness2-sweep-dry-") as scratch:
             try:
                 preview = C.build_adapter(args.bench, Path(scratch), args.dataset)
-            except FileNotFoundError as exc:
+                if args.split_file is not None:
+                    preview = C.with_split(preview, args.bench, args.split_file)
+            except (OSError, ValueError) as exc:
                 print(str(exc), file=sys.stderr)
                 return 3
             stream = task_stream(
@@ -135,8 +137,10 @@ def main(argv: list[str] | None = None) -> int:
     root = args.output.expanduser().resolve()
     try:
         adapter = C.build_adapter(args.bench, root, args.dataset)
+        if args.split_file is not None:
+            adapter = C.with_split(adapter, args.bench, args.split_file)
         prop = C.build_proposer(args.bench, adapter, root)
-    except FileNotFoundError as exc:
+    except OSError as exc:
         print(str(exc), file=sys.stderr)
         return 3
     except ValueError as exc:  # e.g. no proposer model configured

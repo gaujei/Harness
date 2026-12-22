@@ -25,9 +25,9 @@ def test_upstream_bench_is_refused(capsys):
     assert "upstream-only" in capsys.readouterr().err
 
 
-def test_split_file_is_refused(tmp_path, capsys):
-    assert main(["--bench", "demo", "--split-file", str(tmp_path / "x.json")]) == 2
-    assert "upstream-only" in capsys.readouterr().err
+def test_missing_split_file_is_reported(tmp_path, capsys):
+    assert main(["--bench", "demo", "--split-file", str(tmp_path / "x.json"), "--dry-run"]) == 3
+    assert "x.json" in capsys.readouterr().err
 
 
 def test_dry_run_prints_stream_and_writes_nothing(tmp_path, capsys):
