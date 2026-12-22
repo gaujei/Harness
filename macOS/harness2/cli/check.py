@@ -50,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
+    if args.subset and args.bench not in ("wb", "lab"):
+        print(f"--subset office/web/code is not supported for {args.bench}", file=sys.stderr)
+        return 2
+
     if args.bench in ("wb", "lab"):
         if args.dataset is None or args.judge:
             print("wb/lab checks require --dataset and do not support --judge", file=sys.stderr)
