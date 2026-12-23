@@ -578,3 +578,71 @@ def test_metrics_rejects_unsupported_cell_before_reading(option, tmp_path, capsy
     assert metrics_cli.main(["--bench", "demo", "--metrics-dir", str(out), *option]) == 2
     assert "not supported" in capsys.readouterr().err
     assert not out.exists()
+
+
+# ---- A5a / A5b: missing ledger warning & ledger/summary task_id mismatch -----------------
+
+def _set_mode_ledger_null(judged):
+    """Set every ledger to null across all summaries (no ledgers at all)."""
+    for path in judged.glob("**/summary.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        for record in summary["modes"].values():
+            if isinstance(record.get("ledger"), dict):
+                record["ledger"] = None
+        path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def _set_mode_ledger_to(judged, key, value):
+    """Set a single field on every ledger across all summaries."""
+    for path in judged.glob("**/summary.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        for record in summary["modes"].values():
+            if isinstance(record.get("ledger"), dict):
+                record["ledger"][key] = value
+        path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def _remove_one_ledger(judged):
+    """Set the ledger to null for only the first task's summary (leaving the other intact)."""
+    paths = sorted(judged.glob("**/summary.json"))
+    path = paths[0]  # first task: ledger-1
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    for record in summary["modes"].values():
+        if isinstance(record.get("ledger"), dict):
+            record["ledger"] = None
+    path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def test_cli_missing_ledger_omits_cost_and_warns(tmp_path, capsys):
+    """CLI end-to-end: one graded task's summary has no ledger while another has;
+    stderr contains 'no ledger for graded task', exit code 0, and the written file
+    has no cost_usd_micro."""
+    # Create a minimal judged + sweep setup with 2 tasks, then remove one task's ledger.
+    out = tmp_path / "sweep"
+    assert sweep_cli.main(["--bench", "demo", "--k", "2", "--modes", "parallel,sequential",
+                           "--output", str(out)]) == 0
+    assert judge_cli.main(["--bench", "demo", "--k", "2", "--modes", "parallel,sequential",
+                           "--output", str(out)]) == 0
+    # Remove ledger from only the first task (ledger-1); ledger-2 keeps its ledger.
+    _remove_one_ledger(out)
+    assert metrics_cli.main([
+        "--bench", "demo", "--k", "2", "--modes", "parallel",
+        "--output", str(out), "--metrics-dir", str(tmp_path / "metrics"), "--run-id", "ml1",
+    ]) == 0
+    err = capsys.readouterr().err
+    assert "no ledger for graded task" in err and "cost, rollouts_r and sessions_p are left out" in err
+    files = list((tmp_path / "metrics").glob("*.metrics.json"))
+    m = {x["name"]: x for x in json.loads(files[0].read_text(encoding="utf-8"))["metrics"]}
+    assert "cost_usd_micro" not in m
+    assert "rollouts_r" not in m
+    assert "sessions_p" not in m
+
+
+def test_cli_ledger_task_id_mismatch_errors(judged, tmp_path, capsys):
+    """ledger.task_id != summary task_id: exit code non-zero, stderr mentions 'does not match',
+    and no metrics file is written."""
+    _set_mode_ledger_to(judged, "task_id", "phantom/task-99")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "m1")) == 1
+    err = capsys.readouterr().err
+    assert "does not match" in err
+    assert not (tmp_path / "metrics").exists()

@@ -299,9 +299,10 @@ def build(
         graded_task_ids = {r.task_id for r in graded}
         graded_ledgers = [g for g in ledgers if str(g.get("task_id", "")) in graded_task_ids]
         ungraded_ledgers = [g for g in ledgers if str(g.get("task_id", "")) not in graded_task_ids]
-        # cost_usd_micro, rollouts_r, sessions_p count only graded ledgers.
-        # If there are ledgers but none belong to a graded task, omit these (unmeasured).
-        if graded_ledgers:
+        # If at least one graded task has no ledger, the three cost metrics would be understated;
+        # treat as unmeasured (same as no graded ledgers at all).
+        missing = graded_task_ids - {str(g.get("task_id", "")) for g in ledgers}
+        if graded_ledgers and not missing:
             m = len({str(g.get("task_id", i)) for i, g in enumerate(graded_ledgers)})
             metrics.append(
                 _metric(
