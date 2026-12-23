@@ -479,7 +479,12 @@ class Proposer:
                         cost = amount
 
         if p.returncode != 0:
-            return "", cost, f"rc={p.returncode}: {p.stderr[-300:]}"
+            result_text = ""
+            if isinstance(payload, dict) and payload.get("is_error") is True:
+                r = payload.get("result")
+                if isinstance(r, str) and r.strip():
+                    result_text = f" | CLI result: {r.strip()[:200]}"
+            return "", cost, f"rc={p.returncode}: {p.stderr[-300:]}{result_text}"
         if not isinstance(payload, dict):
             return "", cost, "not a JSON reply"
 

@@ -422,6 +422,20 @@ class TestClaudeCli:
         text, cost, err = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
         assert (text, cost, err) == ("", 0.0, "rc=1: tail-of-stderr")
 
+    def test_claude_cli_rc1_json_result_in_error(self, fake_cli, tmp_path, monkeypatch):
+        monkeypatch.setenv("FAKE_CLAUDE_STDOUT", '{"is_error":true,"result":"Not logged in"}')
+        monkeypatch.setenv("FAKE_CLAUDE_STDERR", "")
+        monkeypatch.setenv("FAKE_CLAUDE_RC", "1")
+        text, cost, err = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert (text, cost, err) == ("", 0.0, "rc=1:  | CLI result: Not logged in")
+
+    def test_claude_cli_rc1_blank_result_keeps_old_message(self, fake_cli, tmp_path, monkeypatch):
+        monkeypatch.setenv("FAKE_CLAUDE_STDOUT", '{"is_error":true,"result":"   "}')
+        monkeypatch.setenv("FAKE_CLAUDE_STDERR", "tail-of-stderr")
+        monkeypatch.setenv("FAKE_CLAUDE_RC", "1")
+        text, cost, err = Proposer(_cli_spec())._claude_cli(tmp_path, "mission", "", 30)
+        assert (text, cost, err) == ("", 0.0, "rc=1: tail-of-stderr")
+
     @pytest.mark.parametrize("character", ["S", "好"])
     def test_claude_cli_long_system_goes_to_stdin(self, fake_cli, tmp_path, character):
         system = character * (SYSTEM_ARG_MAX // len(character.encode("utf-8")) + 1)
