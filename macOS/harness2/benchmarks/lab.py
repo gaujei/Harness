@@ -49,25 +49,30 @@ class LabAdapter:
     def __init__(self, dataset_root: Path | None = None) -> None:
         self._dataset_root = dataset_root or (config.lab_repo() / "dataset" / "main")
 
-    def get_task(self, task_id: str) -> dict[str, Any] | None:
+    def get_task(self, task_id: str, *, subset: str | None = None) -> dict[str, Any] | None:
         """Load a task by ID."""
-        task_file = self._dataset_root / f"{task_id}.json"
+        if subset:
+            task_file = self._dataset_root / subset / f"{task_id}.json"
+        else:
+            task_file = self._dataset_root / f"{task_id}.json"
         if task_file.is_file():
             with task_file.open("r", encoding="utf-8") as fh:
                 return self._task_json(json.load(fh))
         return None
 
     def list_tasks(self, subset: str | None = None) -> dict[str, str]:
-        """List all tasks, optionally filtered by subset."""
+        """List all tasks (only actual files), optionally filtered by subset."""
         tasks: dict[str, str] = {}
         if subset:
             subset_dir = self._dataset_root / subset
             if subset_dir.is_dir():
                 for p in sorted(subset_dir.glob("*.json")):
-                    tasks[p.stem] = "lab"
+                    if p.is_file():
+                        tasks[p.stem] = "lab"
         else:
             for p in sorted(self._dataset_root.glob("*.json")):
-                tasks[p.stem] = "lab"
+                if p.is_file():
+                    tasks[p.stem] = "lab"
         return tasks
 
     def create_launcher(self, install: Install) -> Launcher:
