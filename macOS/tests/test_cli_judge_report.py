@@ -106,3 +106,14 @@ def test_judge_preserves_invalid_cache(swept, cached, capsys):
     assert judge_cli.main(["--bench", "demo", "--k", "2", "--output", str(swept)]) == 2
     assert "judge data" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == cached
+
+
+@pytest.mark.parametrize("cached", ["{", "{}", "[42]", '[{"mode":"agg"}]'])
+def test_report_preserves_output_on_invalid_cache(swept, cached, capsys):
+    judged = swept / "runs" / "demo-oc-agg2" / "judged.json"
+    judged.write_text(cached, encoding="utf-8")
+    output = swept / "report.txt"
+    output.write_text("previous report", encoding="utf-8")
+    assert report_cli.main(["--bench", "demo", "--k", "2", "--output", str(swept)]) == 2
+    assert "data" in capsys.readouterr().err
+    assert output.read_text(encoding="utf-8") == "previous report"

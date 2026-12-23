@@ -116,13 +116,22 @@ def main(argv: list[str] | None = None) -> int:
         if not judged.is_file():
             missing.append(k)
             continue
-        rows = [
-            judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r})
-            for r in json.loads(judged.read_text(encoding="utf-8"))
-            if r.get("mode") in modes
-        ]
-        fell_back, usd = _costs(ns_dir, k, modes)
-        summaries += report_core.summarise(rows, fell_back=fell_back, usd=usd)
+        try:
+            raw_rows = judge_cli._read_rows(judged)
+        except (OSError, ValueError, RecursionError) as exc:
+            print(f"cannot read judged data: {exc}", file=sys.stderr)
+            return 2
+        try:
+            rows = [
+                judge_core.Scored(**{f: r[f] for f in _SCORED_FIELDS if f in r})
+                for r in raw_rows
+                if r.get("mode") in modes
+            ]
+            fell_back, usd = _costs(ns_dir, k, modes)
+            summaries += report_core.summarise(rows, fell_back=fell_back, usd=usd)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            print(f"invalid report data: {exc}", file=sys.stderr)
+            return 2
 
     if not summaries:
         print(
