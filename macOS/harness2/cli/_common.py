@@ -88,6 +88,15 @@ def with_split(adapter, benchmark: str, path: Path):
     return _SplitAdapter(adapter, benchmark, path)
 
 
+def cell_error(bench: str, substrate: str, subset: str | None) -> str | None:
+    if bench in ("demo", "jb"):
+        if substrate == "cx":
+            return "--substrate cx is not supported for demo or jb."
+        if subset is not None:
+            return "--subset is not supported for demo or jb."
+    return None
+
+
 def not_supported(bench: str) -> str | None:
     """The message for a bench this port cannot run, or None when it can."""
     if bench in SUPPORTED_BENCHES:

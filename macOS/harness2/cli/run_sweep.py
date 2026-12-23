@@ -92,12 +92,9 @@ def main(argv: list[str] | None = None) -> int:
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
-
-    if args.bench in ("demo", "jb") and args.substrate == "cx":
-        print("--substrate cx is not supported for demo or jb.", file=sys.stderr)
-        return 2
-    if args.bench in ("demo", "jb") and args.subset:
-        print("--subset is not supported for demo or jb.", file=sys.stderr)
+    cell_error = C.cell_error(args.bench, args.substrate, args.subset)
+    if cell_error:
+        print(cell_error, file=sys.stderr)
         return 2
     if args.split != "all" and args.split_file is None:
         print("--split train/test requires --split-file", file=sys.stderr)

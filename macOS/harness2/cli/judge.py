@@ -129,6 +129,10 @@ def main(argv: list[str] | None = None) -> int:
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
+    cell_error = C.cell_error(args.bench, args.substrate, args.subset)
+    if cell_error:
+        print(cell_error, file=sys.stderr)
+        return 2
     if args.k < 1:
         print("--k must be positive", file=sys.stderr)
         return 2

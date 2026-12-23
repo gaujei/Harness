@@ -88,3 +88,12 @@ def test_report_missing_k_is_reported(swept, capsys):
                           "--output", str(swept)])
     assert rc == 1
     assert "missing judged rows for k=3" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cli", [judge_cli, report_cli])
+@pytest.mark.parametrize("option", [["--substrate", "cx"], ["--subset", "office"]])
+def test_judge_and_report_reject_unsupported_cell_before_reading(cli, option, tmp_path, capsys):
+    out = tmp_path / "missing"
+    assert cli.main(["--bench", "demo", "--output", str(out), *option]) == 2
+    assert "not supported" in capsys.readouterr().err
+    assert not out.exists()
