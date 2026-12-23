@@ -68,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     if cell_error:
         print(cell_error, file=sys.stderr)
         return 2
+    if args.judge and args.benchmark == "demo":
+        print("--judge is only supported for jb.", file=sys.stderr)
+        return 2
     checks = deps.local_checks(model=args.model)
     if args.benchmark == "jb":
         from ..platform.jobbench_checks import jobbench_checks
