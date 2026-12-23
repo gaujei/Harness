@@ -87,7 +87,7 @@ def listing(
 ) -> list[str]:
     """Return names of available artifacts (for the proposer)."""
     admitted = _ALLOWED.get(subset, [])
-    return [name for name in admitted if (artifacts_dir / name).exists()]
+    return [name for name in admitted if (artifacts_dir / name).is_file()]
 
 
 def _render_image(path: Path) -> str:
