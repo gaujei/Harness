@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from ..platform import deps
+from . import _common as C
 
 SUPPORTED_BENCH = "demo"
 
@@ -62,6 +63,10 @@ def main(argv: list[str] | None = None) -> int:
             f"tree and tool pins); use --bench {SUPPORTED_BENCH}.",
             file=sys.stderr,
         )
+        return 2
+    cell_error = C.cell_error(args.benchmark, args.substrate, args.subset)
+    if cell_error:
+        print(cell_error, file=sys.stderr)
         return 2
     checks = deps.local_checks(model=args.model)
     if args.benchmark == "jb":

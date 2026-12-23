@@ -172,3 +172,13 @@ def test_setup_refuses_upstream_install(capsys):
 def test_setup_subset_only_applies_to_wb():
     with pytest.raises(SystemExit):
         setup_cli.main(["jb", "--subset", "web"])
+
+
+@pytest.mark.parametrize("bench", ["demo", "jb"])
+def test_setup_rejects_unsupported_substrate(bench, monkeypatch, capsys):
+    def unexpected_checks(**kwargs):
+        pytest.fail("invalid substrate must be rejected before dependency checks")
+
+    monkeypatch.setattr(setup_cli.deps, "local_checks", unexpected_checks)
+    assert setup_cli.main([bench, "--substrate", "cx"]) == 2
+    assert "--substrate cx" in capsys.readouterr().err
