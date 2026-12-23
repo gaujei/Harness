@@ -50,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
+    if args.substrate == "cx":
+        print('--substrate cx is not supported by local checks.', file=sys.stderr)
+        return 2
+
     if args.judge and args.bench == "demo":
         print("--judge is only supported for jb.", file=sys.stderr)
         return 2
