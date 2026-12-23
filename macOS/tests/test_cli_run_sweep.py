@@ -58,3 +58,12 @@ def test_demo_sweep_runs_all_tasks(tmp_path, capsys):
         assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == JSON_SCHEMA_VERSION
     assert report["execution_count"] > 0
     assert "Local sweep: 2 tasks completed; 0 failed" in capsys.readouterr().out
+
+
+def test_unsupported_cell_options_are_rejected_before_running(tmp_path, capsys):
+    out = tmp_path / "out"
+    for bench in ("demo", "jb"):
+        for option in (["--substrate", "cx"], ["--subset", "office"]):
+            assert main(["--bench", bench, "--dry-run", "--output", str(out), *option]) == 2
+            assert "not supported" in capsys.readouterr().err
+    assert not out.exists()
