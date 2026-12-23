@@ -132,7 +132,13 @@ def _read_summaries(ns_dir: Path, mode: str, graded_tasks: set[str]) -> tuple[li
             raw_task_id = ledger.get("task_id")
         else:
             raw_task_id = None
-        task_id = str(raw_task_id or summary.get("task_id") or path.parent.name)
+        summary_id = str(summary.get("task_id") or path.parent.name)
+        task_id = str(raw_task_id or summary_id)
+        # A5b: if ledger has a non-empty task_id, it must match the summary's task_id.
+        if isinstance(ledger, dict) and isinstance(raw_task_id, str) and raw_task_id and raw_task_id != summary_id:
+            raise ValueError(
+                f"ledger task_id {str(raw_task_id)!r} does not match summary task {summary_id!r} in {path}"
+            )
         if task_id in graded_tasks:
             if summary.get("domain"):
                 domains.append(str(summary["domain"]))
@@ -302,6 +308,12 @@ def _export(args, modes, root: Path, ns_dir: Path, judged: Path) -> int:
         mode_rows = [r for r in all_rows if r.mode == mode]
         graded_task_ids = {r.task_id for r in mode_rows if r.graded}
         ledgers, fell_back, domains = _read_summaries(ns_dir, mode, graded_task_ids)
+        missing = graded_task_ids - {str(g.get("task_id", "")) for g in ledgers}
+        if ledgers and missing:
+            print(
+                f"warning: no ledger for graded task(s) {sorted(missing)}; cost, rollouts_r and sessions_p are left out",
+                file=sys.stderr,
+            )
         baseline = args.baseline_run_id
         docs.append(
             metrics_export.build(

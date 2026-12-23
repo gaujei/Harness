@@ -45,6 +45,7 @@ ROWS = [
 LEDGERS = [
     {"task_id": "secret/task-one", "R": 4, "P": 3, "usd": 0.5, "selection_usd": 0.125},
     {"task_id": "secret/task-two", "R": 4, "P": 3, "usd": 0.25},
+    {"task_id": "secret/task-three", "R": 4, "P": 3, "usd": 0.125},
 ]
 SWEEP = {
     "domain_order": ["accounting"],
@@ -88,13 +89,13 @@ def test_values_are_exact_integers():
     assert m["all_pass_tasks"]["points"][0]["value"] == 1
     assert m["kept_base"]["points"][0]["value"] == 1
     # ledger spend plus the selector's spend, which the ledger does not record
-    assert m["cost_usd_micro"]["points"][0]["value"] == 875_000
-    assert m["rollouts_r"]["points"][0]["value"] == 8
-    assert m["sessions_p"]["points"][0]["value"] == 6
+    assert m["cost_usd_micro"]["points"][0]["value"] == 1_000_000
+    assert m["rollouts_r"]["points"][0]["value"] == 12
+    assert m["sessions_p"]["points"][0]["value"] == 9
     assert m["fell_back"]["points"][0]["value"] == 1
     assert m["wall_ms"]["points"][0]["value"] == 2500
     assert m["pass_num"]["sample_size"] == 3
-    assert m["cost_usd_micro"]["sample_size"] == 2
+    assert m["cost_usd_micro"]["sample_size"] == 3
 
 
 def test_directions_and_header():
@@ -213,7 +214,7 @@ def test_sample_size_counts_distinct_tasks():
     rows = [*ROWS, _row("secret/task-one", 1, 1)]  # a second row for an already counted task
     m = _by_name(_doc(rows=rows))
     assert m["pass_num"]["sample_size"] == 3
-    assert m["cost_usd_micro"]["sample_size"] == 2
+    assert m["cost_usd_micro"]["sample_size"] == 3
     assert m["fell_back"]["sample_size"] == 3
 
 
@@ -828,3 +829,47 @@ def test_multiple_ungraded_ledgers_same_task():
     assert m["ungraded_cost_usd_micro"]["sample_size"] == 1
     # cost: 0.3 + 0.2 = 0.5 → 500_000
     assert m["ungraded_cost_usd_micro"]["points"][0]["value"] == 500_000
+
+
+# ---- A5a: missing ledger for a graded task omits cost metrics -----------------------------
+
+def test_missing_ledger_omits_cost_rollouts_sessions():
+    """2 graded tasks but a ledger for only one: cost_usd_micro, rollouts_r, sessions_p are absent;
+    other metrics (pass_num, pass_den, ungraded_tasks, ungraded_cost_usd_micro) are present."""
+    rows = [
+        _row_graded("g/task-a", 1, 2),
+        _row_graded("g/task-b", 0, 2),
+    ]
+    # Only a ledger for task-a; task-b has no ledger.
+    ledgers = [
+        {"task_id": "g/task-a", "R": 4, "P": 3, "usd": 0.5, "selection_usd": 0.1},
+        {"task_id": "u/task-x", "R": 2, "P": 1, "usd": 0.3},  # ungraded ledger still OK
+    ]
+    m = _by_name(_doc(rows=rows, ledgers=ledgers))
+    assert "cost_usd_micro" not in m
+    assert "rollouts_r" not in m
+    assert "sessions_p" not in m
+    # Other metrics must still be present.
+    assert "pass_num" in m
+    assert "ungraded_tasks" in m
+    # ungraded_cost_usd_micro should still appear for the truly ungraded ledger.
+    assert "ungraded_cost_usd_micro" in m
+    assert m["ungraded_cost_usd_micro"]["sample_size"] == 1
+
+
+def test_all_graded_tasks_have_ledgers_cost_is_present():
+    """When every graded task has a matching ledger, cost_usd_micro / rollouts_r / sessions_p
+    are emitted with the correct values (unchanged from the baseline)."""
+    rows = [
+        _row_graded("g/task-a", 1, 2),
+        _row_graded("g/task-b", 0, 3),
+    ]
+    ledgers = [
+        {"task_id": "g/task-a", "R": 4, "P": 3, "usd": 0.5, "selection_usd": 0.1},
+        {"task_id": "g/task-b", "R": 2, "P": 1, "usd": 0.3},
+    ]
+    m = _by_name(_doc(rows=rows, ledgers=ledgers))
+    # (0.5 + 0.1) + 0.3 = 0.9 → 900_000
+    assert m["cost_usd_micro"]["points"][0]["value"] == 900_000
+    assert m["rollouts_r"]["points"][0]["value"] == 6
+    assert m["sessions_p"]["points"][0]["value"] == 4
