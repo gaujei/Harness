@@ -646,3 +646,30 @@ def test_cli_ledger_task_id_mismatch_errors(judged, tmp_path, capsys):
     err = capsys.readouterr().err
     assert "does not match" in err
     assert not (tmp_path / "metrics").exists()
+
+
+def _set_one_mode_ledger_to(judged, mode, key, value):
+    """Set a single field on every ledger of *mode* across all summaries."""
+    for path in judged.glob("**/summary.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        record = summary["modes"].get(mode)
+        if record is not None and isinstance(record.get("ledger"), dict):
+            record["ledger"][key] = value
+        path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def test_cli_empty_ledger_task_id_still_exports(judged, tmp_path):
+    """An empty string ledger.task_id is treated as "not given": the summary's own
+    task id is used instead, so export succeeds."""
+    _set_mode_ledger_to(judged, "task_id", "")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "m2")) == 0
+    assert any((tmp_path / "metrics").glob("*.metrics.json"))
+
+
+def test_cli_mismatch_in_second_mode_refuses_whole_export(judged, tmp_path, capsys):
+    """A mismatch confined to the second mode (seq) still refuses the entire export."""
+    _set_one_mode_ledger_to(judged, "seq", "task_id", "phantom/task-99")
+    assert metrics_cli.main(_args(judged, tmp_path, "--run-id", "m3")) == 1
+    err = capsys.readouterr().err
+    assert "does not match" in err
+    assert not (tmp_path / "metrics").exists()
