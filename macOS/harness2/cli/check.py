@@ -50,6 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
 
+    if args.judge and args.bench == "demo":
+        print("--judge is only supported for jb.", file=sys.stderr)
+        return 2
+
     if args.subset and args.bench not in ("wb", "lab"):
         print(f"--subset office/web/code is not supported for {args.bench}", file=sys.stderr)
         return 2
