@@ -237,6 +237,10 @@ def main(argv: list[str] | None = None) -> int:
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
+    cell_error = C.cell_error(args.bench, args.substrate, args.subset)
+    if cell_error:
+        print(cell_error, file=sys.stderr)
+        return 2
     try:
         modes = C.parse_modes(args.modes)
     except ValueError as exc:

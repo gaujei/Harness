@@ -570,3 +570,11 @@ def test_fell_back_ignores_ungraded_tasks(judged, tmp_path):
     m = {x["name"]: x for x in _load(tmp_path, "harness2.fb1-agg.metrics.json")["metrics"]}
     # Only 1 graded task, so sample_size should be 1.
     assert m["fell_back"]["sample_size"] == 1
+
+
+@pytest.mark.parametrize("option", [["--substrate", "cx"], ["--subset", "office"]])
+def test_metrics_rejects_unsupported_cell_before_reading(option, tmp_path, capsys):
+    out = tmp_path / "metrics"
+    assert metrics_cli.main(["--bench", "demo", "--metrics-dir", str(out), *option]) == 2
+    assert "not supported" in capsys.readouterr().err
+    assert not out.exists()
