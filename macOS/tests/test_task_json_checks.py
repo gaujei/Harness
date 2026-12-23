@@ -148,3 +148,21 @@ def test_check_cli_dataset_only(tmp_path, capsys):
     (tmp_path / "bad.json").write_text("[]", encoding="utf-8")
     assert cli.main(["--bench", "wb", "--dataset", str(tmp_path)]) == 1
     assert cli.main(["--bench", "wb"]) == 2
+
+
+def test_deep_json_is_counted_as_invalid(tmp_path):
+    (tmp_path / "deep.json").write_text("[" * 100_000 + "0" + "]" * 100_000, encoding="utf-8")
+    (tmp_path / "valid.json").write_text("{}", encoding="utf-8")
+    assert inspect_task_json(tmp_path) == {
+        "present": True, "task_count": 2, "invalid_count": 1
+    }
+
+
+def test_decoder_value_error_is_counted_as_invalid(tmp_path, monkeypatch):
+    (tmp_path / "number.json").write_text('{"n": 1}', encoding="utf-8")
+
+    def reject_number(_text):
+        raise ValueError("integer conversion limit")
+
+    monkeypatch.setattr("harness2.platform.task_json_checks.json.loads", reject_number)
+    assert inspect_task_json(tmp_path)["invalid_count"] == 1

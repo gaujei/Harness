@@ -29,7 +29,7 @@ def inspect_task_json(root: pathlib.Path) -> dict:
         try:
             text = path.read_text(encoding="utf-8")
             parsed = json.loads(text)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             invalid_count += 1
         else:
             if not isinstance(parsed, dict):
