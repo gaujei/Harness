@@ -9,6 +9,7 @@ def test_forced_env_present_and_values_are_one():
     env = build_env({}, scrub=SCRUB)
     assert env["OPENCODE_DISABLE_MODELS_FETCH"] == "1"
     assert env["OPENCODE_DISABLE_AUTOUPDATE"] == "1"
+    assert "OPENCODE_DISABLE_DEFAULT_PLUGINS" not in env
     assert env == FORCED_ENV
 
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 # 強制設為 "1"：關閉啟動時抓 models.dev、關閉版本檢查與自動更新（會連 opencode.ai）。
+# 注意：OPENCODE_DISABLE_DEFAULT_PLUGINS 在 pin 23fb5e05 無效（原始碼只定義、不讀取），
+# 不再設定它；背景安裝 @opencode-ai/plugin（config.ts:538）目前無法由環境變數關閉。
 FORCED_ENV = {
     "OPENCODE_DISABLE_MODELS_FETCH": "1",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
