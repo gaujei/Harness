@@ -21,9 +21,9 @@ macOS adaptation notes (CLI-A, simplified port per BENCH-B):
       so a run that is not a `--dry-run` also needs `--allow-real-run`: say, by passing it, that
       the machine is set up for it (network blocked, the boss agreed). Rollouts that die are
       recorded and the sweep goes on.
-    - `--bench wb|lab` are upstream-only (they need the upstream `dataset/` tree). They
-      print a message and exit with status 2.
-    - `--split-file` is upstream-only and is rejected.
+    - `--bench wb|lab` support read-only previews with `--dry-run --dataset PATH`.
+      Actual execution remains unavailable on macOS.
+    - `--split-file` selects a user-supplied partition.
     - Writes `<output>/sweep.json` and prints a one-line summary. Exit status 1 when any domain
       or task failed.
 
@@ -89,8 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
     refusal = C.not_supported(args.bench)
-    if refusal:
+    json_preview = args.dry_run and args.bench in ("wb", "lab")
+    if refusal and not json_preview:
         print(refusal, file=sys.stderr)
+        return 2
+    if json_preview and (args.dataset is None or args.substrate != "oc"):
+        print("wb/lab preview requires --dataset and --substrate oc", file=sys.stderr)
         return 2
     cell_error = C.cell_error(args.bench, args.substrate, args.subset)
     if cell_error:
@@ -117,19 +121,24 @@ def main(argv: list[str] | None = None) -> int:
         # DemoAdapter writes its fixtures on construction, so the preview uses a scratch root.
         with tempfile.TemporaryDirectory(prefix="harness2-sweep-dry-") as scratch:
             try:
-                preview = C.build_adapter(args.bench, Path(scratch), args.dataset)
-                if args.split_file is not None:
-                    preview = C.with_split(preview, args.bench, args.split_file)
+                if json_preview:
+                    from ..platform.json_preview import JsonPreview
+
+                    preview = JsonPreview(args.dataset, args.bench, args.subset, args.split_file)
+                else:
+                    preview = C.build_adapter(args.bench, Path(scratch), args.dataset)
+                    if args.split_file is not None:
+                        preview = C.with_split(preview, args.bench, args.split_file)
+                stream = task_stream(
+                    preview,
+                    split=args.split,
+                    seed=args.seed,
+                    only_domains=only_domains,
+                    max_tasks=args.max_tasks,
+                )
             except (OSError, ValueError) as exc:
                 print(str(exc), file=sys.stderr)
                 return 3
-            stream = task_stream(
-                preview,
-                split=args.split,
-                seed=args.seed,
-                only_domains=only_domains,
-                max_tasks=args.max_tasks,
-            )
         for domain, tasks in stream.items():
             print(f"{domain}: {', '.join(tasks)}")
         print(f"dry run: {sum(len(t) for t in stream.values())} tasks; nothing written")

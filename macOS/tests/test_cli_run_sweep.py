@@ -67,3 +67,36 @@ def test_unsupported_cell_options_are_rejected_before_running(tmp_path, capsys):
             assert main(["--bench", bench, "--dry-run", "--output", str(out), *option]) == 2
             assert "not supported" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_json_benchmark_preview(tmp_path, capsys):
+    dataset = tmp_path / "dataset"
+    subset = dataset / "office"
+    subset.mkdir(parents=True)
+    (subset / "one.json").write_text("{}", encoding="utf-8")
+    (subset / "two.json").write_text("{}", encoding="utf-8")
+    (subset / "folder.json").mkdir()
+    out = tmp_path / "out"
+    for bench in ("wb", "lab"):
+        args = ["--bench", bench, "--dataset", str(dataset), "--subset", "office",
+                "--dry-run", "--output", str(out), "--max-tasks", "1"]
+        assert main(args) == 0
+        assert f"{bench}: one" in capsys.readouterr().out
+        assert not out.exists()
+
+
+def test_json_preview_split_and_errors(tmp_path, capsys):
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "one.json").write_text("{}", encoding="utf-8")
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"benchmark": "lab", "train": ["one"], "test": []}))
+    args = ["--bench", "lab", "--dataset", str(dataset), "--dry-run"]
+    assert main(args + ["--split-file", str(split), "--split", "train"]) == 0
+    assert "lab: one" in capsys.readouterr().out
+    assert main(args + ["--only-domains", "missing"]) == 3
+    assert "unknown domain" in capsys.readouterr().err
+    assert main(["--bench", "lab", "--dry-run"]) == 2
+    assert "--dataset" in capsys.readouterr().err
+    assert main(["--bench", "lab", "--dataset", str(tmp_path / "missing"), "--dry-run"]) == 3
+    assert main(["--bench", "lab", "--dataset", str(dataset)]) == 2
