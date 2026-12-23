@@ -49,6 +49,8 @@ def _parse_ks(raw: str) -> list[int]:
     ks = [int(s) for s in raw.split(",") if s.strip()]
     if not ks or any(k < 1 for k in ks):
         raise ValueError(f"--k takes a comma list of positive integers, got {raw!r}")
+    if len(ks) != len(set(ks)):
+        raise ValueError("--k must not contain duplicate values")
     return ks
 
 

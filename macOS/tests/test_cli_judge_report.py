@@ -117,3 +117,10 @@ def test_report_preserves_output_on_invalid_cache(swept, cached, capsys):
     assert report_cli.main(["--bench", "demo", "--k", "2", "--output", str(swept)]) == 2
     assert "data" in capsys.readouterr().err
     assert output.read_text(encoding="utf-8") == "previous report"
+
+
+def test_report_rejects_duplicate_scales_before_reading(tmp_path, capsys):
+    out = tmp_path / "missing"
+    assert report_cli.main(["--bench", "demo", "--k", "1,01", "--output", str(out)]) == 2
+    assert "--k must not contain duplicate values" in capsys.readouterr().err
+    assert not out.exists()
