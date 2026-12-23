@@ -51,11 +51,21 @@ def _row(s: judge_core.Scored) -> dict:
     return s.__dict__ | {"frac": s.frac, "graded": s.graded}
 
 
+def _read_rows(path: Path) -> list[dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("JSON root must be a list")
+    for idx, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise ValueError(f"Item at index {idx} is not a dictionary")
+    return data
+
+
 def _write_merged(path: Path, rows: list[dict], modes: tuple[str, ...]) -> None:
     """Keep rows of modes not being judged now; replace the rest."""
     kept: list[dict] = []
     if path.is_file():
-        previous = json.loads(path.read_text(encoding="utf-8"))
+        previous = _read_rows(path)
         kept = [r for r in previous if r.get("mode") not in modes]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(kept + rows, indent=2, default=str) + "\n", encoding="utf-8")
@@ -153,14 +163,19 @@ def main(argv: list[str] | None = None) -> int:
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 3
-    if args.bases:
-        rows, missing = judge_bases(adapter, ns_dir)
-        out = ns_dir / BASE_JUDGED
-        _write_merged(out, [_row(r) for r in rows], ("base",))
-    else:
-        rows, missing = judge_selected(adapter, ns_dir, modes)
-        out = ns_dir / JUDGED
-        _write_merged(out, [_row(r) for r in rows], modes)
+    try:
+        if args.bases:
+            rows, missing = judge_bases(adapter, ns_dir)
+            out = ns_dir / BASE_JUDGED
+            _write_merged(out, [_row(r) for r in rows], ("base",))
+        else:
+            rows, missing = judge_selected(adapter, ns_dir, modes)
+            out = ns_dir / JUDGED
+            _write_merged(out, [_row(r) for r in rows], modes)
+
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"cannot read or write judge data: {exc}", file=sys.stderr)
+        return 2
 
     errors = [r for r in rows if r.error]
     graded = sum(1 for r in rows if r.graded)

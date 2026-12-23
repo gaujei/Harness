@@ -97,3 +97,12 @@ def test_judge_and_report_reject_unsupported_cell_before_reading(cli, option, tm
     assert cli.main(["--bench", "demo", "--output", str(out), *option]) == 2
     assert "not supported" in capsys.readouterr().err
     assert not out.exists()
+
+
+@pytest.mark.parametrize("cached", ["{", "{}", "[42]"])
+def test_judge_preserves_invalid_cache(swept, cached, capsys):
+    path = swept / "runs" / "demo-oc-agg2" / "judged.json"
+    path.write_text(cached, encoding="utf-8")
+    assert judge_cli.main(["--bench", "demo", "--k", "2", "--output", str(swept)]) == 2
+    assert "judge data" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == cached
