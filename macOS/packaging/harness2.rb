@@ -6,7 +6,7 @@
 class Harness2 < Formula
   desc "Private CLI harness package"
   homepage "https://example.invalid/harness2"
-  url "file:///ABSOLUTE_PATH/harness2-0.1.2.tar.gz"
+  url "file:///ABSOLUTE_PATH/harness2-0.1.3.tar.gz"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   license "Apache-2.0"
 
