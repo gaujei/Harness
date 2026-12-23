@@ -257,3 +257,13 @@ def test_dispatch(tmp_json, capsys):
 
     assert main(["backend-report", str(tmp_json)]) == 0
     assert "# 後端選型證據報告" in capsys.readouterr().out
+
+
+def test_cli_rejects_deeply_nested_json(tmp_path, capsys):
+    path = tmp_path / "nested.json"
+    depth = 100_000
+    path.write_text("[" * depth + "0" + "]" * depth, encoding="utf-8")
+    assert backend_report_cli.main([str(path)]) == 2
+    captured = capsys.readouterr()
+    assert "JSON nesting is too deep" in captured.err
+    assert captured.out == ""

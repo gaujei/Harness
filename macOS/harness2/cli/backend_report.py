@@ -60,6 +60,9 @@ def main(argv=None):
     except DuplicateKeyError as exc:
         print(f"JSON 錯誤: {exc}", file=sys.stderr)
         return 2
+    except RecursionError:
+        print("JSON nesting is too deep", file=sys.stderr)
+        return 2
 
     try:
         report = render_report(raw)
