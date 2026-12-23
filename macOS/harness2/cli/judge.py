@@ -133,6 +133,11 @@ def main(argv: list[str] | None = None) -> int:
     if cell_error:
         print(cell_error, file=sys.stderr)
         return 2
+    try:
+        modes = C.parse_modes(args.modes)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     if args.k < 1:
         print("--k must be positive", file=sys.stderr)
         return 2
@@ -148,7 +153,6 @@ def main(argv: list[str] | None = None) -> int:
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 3
-    modes = C.parse_modes(args.modes)
     if args.bases:
         rows, missing = judge_bases(adapter, ns_dir)
         out = ns_dir / BASE_JUDGED

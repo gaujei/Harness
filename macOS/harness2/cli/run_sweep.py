@@ -96,6 +96,11 @@ def main(argv: list[str] | None = None) -> int:
     if cell_error:
         print(cell_error, file=sys.stderr)
         return 2
+    try:
+        modes = C.parse_modes(args.modes)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     if args.split != "all" and args.split_file is None:
         print("--split train/test requires --split-file", file=sys.stderr)
         return 2
@@ -106,7 +111,6 @@ def main(argv: list[str] | None = None) -> int:
         print("--workers must be positive", file=sys.stderr)
         return 2
 
-    modes = C.parse_modes(args.modes)
     only_domains = _csv(args.only_domains)
 
     if args.dry_run:

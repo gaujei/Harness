@@ -97,13 +97,17 @@ def main(argv: list[str] | None = None) -> int:
         print(cell_error, file=sys.stderr)
         return 2
     try:
+        modes = C.parse_modes(args.modes)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    try:
         ks = _parse_ks(args.k)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
     root = args.output.expanduser().resolve()
-    modes = C.parse_modes(args.modes)
     summaries: list[report_core.Summary] = []
     missing: list[int] = []
     for k in ks:
