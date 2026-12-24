@@ -7,6 +7,7 @@ Google Harness²（Recursive Agent Harnessing for an Open World，Apache-2.0）�
 | 目錄 | 內容 | 狀態 |
 |------|------|------|
 | `docs/` | 研究報告 01～06 章、受控存取介面計畫書（task-1.4） | 持續更新 |
+| [`docs/主計畫.md`](docs/主計畫.md) | Harness² 共用及 macOS、Windows 平台整合的正式主計畫；[共用子計畫](docs/子計畫/COM-H2-SKILLS-001.md)、[Windows 子計畫](docs/子計畫/WIN-H2-SKILLS-001.md) | 整合已獲授權，待獨立審查後派工 |
 | `macOS/` | macOS 適應版（Python）：platform／cli／core／substrate 已移植，tests 待建 | 開發中 |
 | `win/` | Windows 適應版（Python，由 macOS 衍生）：core／substrate／platform／tests | 開發中（目前在 `main`，待合進 develop） |
 | `Windows/` | 早先的 C++ 改寫案，老闆 2026-12-03 決定保留 `win/`，此案**暫停**；只留計畫書作紀錄 | 暫停 |
