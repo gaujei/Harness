@@ -1,6 +1,6 @@
 # WIN-SYNC-07 草稿：Windows 版本標籤與發布步驟（只寫文件，未執行）
 
-狀態：草稿，待老闆核可。本文件不打標籤、不發布、不改版本號、不推送、不建立 winget 套件或 pip 套件。
+狀態：草稿，已由老闆於 2026-12-26 核可（僅限草稿內容本身）。核可不等於授權：第二節五項決定仍待老闆逐項回答；第三節 S1–S6 每一步仍須老闆逐次授權。本文件不打標籤、不發布、不改版本號、不推送、不建立 winget 套件或 pip 套件。
 對應計畫書：Phase 6（文件與發布，winget manifest 或 pip 發布）；WIN-SYNC-07（Mac 待辦 7、7a／7b：版本標籤、Homebrew）。
 基準：`win/pyproject.toml` 現況版本 `0.1.0`，套件名 `harness2-windows`，授權 Apache-2.0，`requires-python = ">=3.12,<3.14"`。
 
