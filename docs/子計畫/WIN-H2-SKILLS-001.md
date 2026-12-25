@@ -6,6 +6,15 @@
 
 本能力適用 Windows，因 `win/` 是本專案的受支援 Python 平台。平台差異是 Windows 路徑及 PowerShell 執行方式、NTFS ACL 與 Windows 憑證保護；本計畫不授予 connector 帳號權限，不匯入未核定來源，也不啟用外部寫入。外部 skills 或 connector 輸出不得修改本專案參數或取代本機獨立審查。
 
+## 與 WIN-SYNC-18、COM-MESH-SKILL-004 的關係（2026-12-26，整合窗對齊結論，經轉述）
+
+本節只記整合窗的對齊結論與依據，不是老闆裁定；兩套契約的關係仍待整合窗在開工前裁定。
+
+1. **兩者是不同的契約家族，整合窗認為不衝突：** multi-agent-mesh 的 `COM-MESH-SKILL-004`（與其 Windows 規格 `WIN-MESH-SKILL-001`）屬 mesh；本檔與 `COM-H2-SKILLS-001` 屬 Harness² 自己的 skills 匯入、隔離審查與最小權限。
+2. **WIN-SYNC-18 的改寫（由 Windows 窗負責）：** `win/docs/開發計畫書.md` 第 96 行 WIN-SYNC-18 預計改寫為「現況未實作」，並加與本檔的交叉引用，以及「W1～W8」的出處（W1～W8 定義不在該檔；出處紀錄見 multi-agent-mesh 的 `docs/狀態-multi-agent-mesh.md` 2026-12-25 條目〔撰寫時為第 717 行〕，轉達 ID `MESH-WIN-W1W8-FULL-20261225-01`；全文依該條目所載在 mesh 的 `docs/驗收/WIN-MESH-SKILL-001.md`，未審、NOT_RUN，本窗未核對）。本窗不改 `win/`。
+3. **邊界句的範圍：** WIN-SYNC-18 邊界句所指的「skill 安裝或核准」，整合窗視同包含本檔的 WIN-H2-SKILL-002（匯入）與 WIN-H2-PERM-001（最小權限與逐項核准）；這兩項開工須老闆授權。
+4. **仍待整合窗裁定：** 兩套契約（COM-MESH-SKILL-* 與 COM-H2-SKILL(S)-*）是否有共用的驗收項、本檔是否要引用 W1～W8，在開工前由整合窗裁定；裁定前，這兩項不得以本檔現有驗收條件視為已滿足邊界句。
+
 ## WIN-H2-SKILL-001｜核實 Windows 相容條件
 
 - 目標：核實共用核定版本在 Windows 的執行、安裝和路徑相容條件。
