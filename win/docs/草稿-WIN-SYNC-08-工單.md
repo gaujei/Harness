@@ -17,6 +17,15 @@
 - `proposer.py` 無 proxy 處理，無 symlink／reparse 限制。
 - OpenCode 路徑有 `OPENCODE_PERMISSION`（external_directory 預設 deny）與 XDG 目錄導到工作目錄，但這不是 OS 隔離。
 
+## 三之一、已決定（2026-12-26 老闆裁定）
+
+- **D1 = (b) AppContainer**（或低權限帳號）。建立 AppContainer 設定檔屬於**系統設定**，須老闆另外授權，本工單不含該授權。
+- **D2 = 不改家目錄變數**，由 AppContainer 擋讀取，避免工具找不到設定。
+- **D3 = 移除** `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（大小寫不敏感）等代理變數。
+- **D4 = 寫入前檢查 reparse point**（符號連結、junction），指向工作目錄外即拒絕。
+
+以上為方向決定，尚未代表工單已簽署；允許改的檔案、驗收 A1–A5、不做的事仍待老闆確認。
+
 ## 三、需要老闆先決定的技術方向（本草稿不替老闆選）
 
 | 決策 | 選項 | 影響 |
