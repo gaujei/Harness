@@ -291,18 +291,7 @@ class Proposer:
                 cmd += ["--append-system-prompt", _CLI_SYSTEM_HINT]
             else:
                 cmd += ["--append-system-prompt", system]
-        p = subprocess.run(
-            cmd,
-            input=stdin,
-            cwd=cwd,
-            env=self.env(),
-            text=True,
-            encoding="utf-8",
-            errors="replace",  # cmd.exe may print its own messages in a local code page
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=wall,
-        )
+        p = _run_child(cmd, cwd, self.env(), wall, stdin)
         stdout = (p.stdout or "").strip()
         payload = _parse_json(stdout)
         # _parse_json falls back to {"result": raw} when stdout is not JSON; that is not a reply.
@@ -367,18 +356,7 @@ class Proposer:
         ]
         if self.spec.effort:
             cmd += ["--variant", self.spec.effort]
-        p = subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,  # never let bun wait on an inherited console
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=wall,
-        )
+        p = _run_child(cmd, cwd, env, wall, "")  # empty stdin: never let bun wait on a console
         stdout = p.stdout or ""
         cost = _opencode_cost(stdout)
         text, err = _opencode_stdout(stdout)
@@ -515,6 +493,36 @@ def _bun_path() -> Path:
         f"bun not found: HARNESS2_BUN_PATH={env_path or '(unset)'} is not a file and `bun` "
         "is not on PATH; install bun or set HARNESS2_BUN_PATH to the bun executable"
     )
+
+
+def _run_child(
+    cmd: list[str], cwd: Path, env: dict[str, str], wall: int, stdin_text: str
+) -> subprocess.CompletedProcess:
+    """Run a model child process. HARNESS2_SANDBOX=appcontainer routes it through sandbox_win.
+
+    Default (unset or "off") is the original direct subprocess.run. Sandbox failures raise and
+    never fall back to an unsandboxed run. Any other value is rejected.
+    """
+    mode = os.environ.get("HARNESS2_SANDBOX", "").strip().lower()
+    if mode in ("", "off"):
+        return subprocess.run(
+            cmd,
+            input=stdin_text,
+            cwd=cwd,
+            env=env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",  # cmd.exe may print its own messages in a local code page
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=wall,
+        )
+    if mode != "appcontainer":
+        raise ValueError(f"HARNESS2_SANDBOX must be 'appcontainer' or 'off', got {mode!r}")
+    from harness2.core import sandbox_win
+
+    rc, out, err = sandbox_win.run_sandboxed(cmd, Path(cwd), env, wall, stdin_text)
+    return subprocess.CompletedProcess(cmd, rc, out, err)
 
 
 def _opencode_dir() -> Path:

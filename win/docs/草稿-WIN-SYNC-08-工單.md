@@ -17,6 +17,13 @@
 - `proposer.py` 無 proxy 處理，無 symlink／reparse 限制。
 - OpenCode 路徑有 `OPENCODE_PERMISSION`（external_directory 預設 deny）與 XDG 目錄導到工作目錄，但這不是 OS 隔離。
 
+## 簽署紀錄（2026-12-26，老闆於本窗簽署）
+
+- **工單已簽**：範圍為本草稿第四節、驗收 A1–A5、第六節不做事項。
+- **允許新增模組**：`win/harness2/core/sandbox_win.py`（AppContainer 實作所需）。
+- **系統設定已授權（僅限本機測試）**：建立 AppContainer 設定檔，並設定工作目錄的權限，供 A1–A4 測試使用。
+- **仍不授權**：提交、推送、併 main、改安全核心的環境變數清單、安裝其他系統元件。提交與推送須另行授權。
+
 ## 三之一、已決定（2026-12-26 老闆裁定）
 
 - **D1 = (b) AppContainer**（或低權限帳號）。建立 AppContainer 設定檔屬於**系統設定**，須老闆另外授權，本工單不含該授權。
