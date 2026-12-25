@@ -85,11 +85,12 @@ def test_runner_cli_internal_error_exit_three(cli, tmp_path, monkeypatch, capsys
     assert "SandboxUnavailable" in capsys.readouterr().err
 
 
-def test_runner_cli_missing_opencode_exit_three(cli, tmp_path, monkeypatch):
+def test_runner_cli_missing_opencode_exit_three(cli, tmp_path, monkeypatch, capsys):
     cli_args = [TASK, "lmstudio/m", str(tmp_path / "run"),
                 "--dataset-root", str(tmp_path / "dataset")]
     monkeypatch.setattr(config, "OPENCODE_BIN", str(tmp_path / "no-opencode"))
     assert runner.main(cli_args) == 3
+    assert "Unavailable" in capsys.readouterr().err
     assert not (tmp_path / "run").exists()
 
 

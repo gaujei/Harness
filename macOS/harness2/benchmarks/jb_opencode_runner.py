@@ -81,6 +81,7 @@ from .. import config
 from ..core import opencode_server, sandbox
 from ..core.run_outcome import _atomic_json, run_bounded
 from ..substrate.opencode import OPENCODE_SURFACE, _provider_keys, iter_event_lines
+from ..unavailable import Unavailable
 from . import openai_relay
 from .jobbench import JobBenchAdapter, _deliverables
 
@@ -362,7 +363,7 @@ def run_rollout(
     them readable by omission.
 
     ``run_dir`` must be new or empty: earlier results are never overwritten. A "failed"
-    result with returncode 0 carries ``failure_reason``. Problems found before launch raise (ValueError, FileNotFoundError, FileExistsError, SandboxUnavailable);
+    result with returncode 0 carries ``failure_reason``. Problems found before launch raise (ValueError, FileNotFoundError, FileExistsError, SandboxUnavailable, Unavailable);
     a launched solver's outcome, including failure and timeout, is in the returned dict.
     """
     task_folder, run_dir, base_harness = Path(task_folder), Path(run_dir), Path(base_harness)
@@ -376,7 +377,7 @@ def run_rollout(
     reference = reference_dir(task_folder, rubric)
     # Checked here because sandbox-exec would turn a missing binary into a solver failure.
     if shutil.which(config.OPENCODE_BIN) is None:
-        raise FileNotFoundError(f"opencode not found: {config.OPENCODE_BIN}")
+        raise Unavailable(f"opencode not found: {config.OPENCODE_BIN}")
     instructions = (task_folder / "TASK_INSTRUCTIONS.txt").read_text(encoding="utf-8")
 
     run_dir = run_dir.resolve()

@@ -28,6 +28,7 @@ from harness2.benchmarks import jobbench
 from harness2.benchmarks.jobbench import JobBenchAdapter
 from harness2.core import sandbox
 from harness2.substrate.base import Install, RunRequest
+from harness2.unavailable import Unavailable
 
 TASK = "analyst/task1"
 
@@ -198,7 +199,7 @@ def test_jobbench_failed_run_is_retried_and_kept(
 def test_jobbench_missing_opencode_raises_and_leaves_no_run(adapter, tmp_path, monkeypatch):
     good = config.OPENCODE_BIN
     monkeypatch.setattr(config, "OPENCODE_BIN", str(tmp_path / "no-opencode"))
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(Unavailable):
         adapter.execute(TASK, None, "r1")
     monkeypatch.setattr(config, "OPENCODE_BIN", good)
     assert adapter.delivered(adapter.execute(TASK, None, "r1"))

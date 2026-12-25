@@ -28,6 +28,7 @@ import pytest
 from harness2 import config
 from harness2.benchmarks import jb_opencode_runner as runner
 from harness2.core import sandbox
+from harness2.unavailable import Unavailable
 
 BASELINE = (
     Path(runner.__file__).parent.parent / "third_party" / "jb_runner" / "harness_baseline_oc"
@@ -325,6 +326,16 @@ def test_private_directories_cannot_be_left_out(task_folder, tmp_path):
             task_folder, tmp_path / "run", model="lmstudio/m", base_harness=BASELINE,
             timeout=1, drain_grace=1, max_bytes=1,
         )
+
+
+def test_a_missing_opencode_is_reported_as_not_connected(task_folder, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OPENCODE_BIN", str(tmp_path / "no-such-opencode"))
+    with pytest.raises(Unavailable, match="opencode not found"):
+        runner.run_rollout(
+            task_folder, tmp_path / "run", model="lmstudio/m", base_harness=BASELINE,
+            timeout=1, drain_grace=1, max_bytes=1, private=[],
+        )
+    assert not (tmp_path / "run").exists()
 
 
 def test_a_server_that_cannot_start_fails_the_run(task_folder, tmp_path, monkeypatch):
