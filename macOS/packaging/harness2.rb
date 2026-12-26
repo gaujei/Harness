@@ -2,7 +2,8 @@
 # The source repository is private and must stay private: this file holds no real URL, owner,
 # token or checksum. The owner fills in the archive path (or a private tap with a private
 # download strategy) and the sha256 of an archive that also holds a `wheelhouse/` directory
-# with the build wheels (setuptools, wheel). Credentials never go into this file.
+# with the build wheels (setuptools, wheel and packaging, which wheel needs;
+# an offline build failed without packaging, see packaging/產物清單-0.1.3.md 3l, 3m). Credentials never go into this file.
 class Harness2 < Formula
   desc "Private CLI harness package"
   homepage "https://example.invalid/harness2"
