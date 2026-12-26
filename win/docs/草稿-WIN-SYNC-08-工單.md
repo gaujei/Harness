@@ -34,7 +34,10 @@
 | A4 本機模型一次最小呼叫 | ✅ 通過（僅 `/api/tags`，未載入模型生成） | 沙箱內 curl 連 `127.0.0.1:11434` 回 200；非本機位址對照失敗（結束碼 7）。首次失敗原因：AppContainer 預設擋 loopback；已以 `CheckNetIsolation LoopbackExempt -a -p=<沙箱 SID>` 加例外（老闆 2026-12-26 授權） |
 | A5 全套測試 | ✅ 通過 | 410 passed（推送前全套執行結果） |
 
-**未完成（不影響 A1–A5 判定，但開關仍關閉）**：proposer 的完整路徑（真的用 `claude` 或 `opencode` 在沙箱內跑一次）尚未測試。`HARNESS2_SANDBOX=appcontainer` 預設關閉。
+**未完成（不影響 A1–A5 判定，但開關仍關閉）**：proposer 的完整路徑（沙箱內跑 OpenCode 一次）未通過。`HARNESS2_SANDBOX=appcontainer` 預設關閉。
+- 失敗點：沙箱程序讀取 `D:\` 根目錄屬性時被拒（`EPERM lstat 'D:\'`）。工作目錄不論放在使用者家目錄、系統 Temp、`D:\harness2-sandbox` 或專案內 `win\sandbox-work\`，都會經過 `D:\` 根目錄，只給工作目錄本身權限不夠。
+- 嘗試過：給 AppContainer 對 `D:\` 根目錄讀取（RX、不遞迴）。一般視窗無系統管理員權限，指令被拒；老闆以系統管理員重試後，ACL 仍未出現該項目。依規定未自行提權。
+- 結論：此路線暫停。要繼續，需老闆本人決定：由系統管理員完成 `D:\` 根目錄授權，或改由其他方式處理。在此之前，沙箱維持關閉。
 
 ## 三之一、已決定（2026-12-26 老闆裁定）
 

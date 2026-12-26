@@ -218,7 +218,7 @@ class Proposer:
         for attempt in range(1, tries + 1):
             if attempt > 1:
                 self._sleep(10 * (attempt - 1))
-            tmp = Path(tempfile.mkdtemp(prefix="harness2-prop-"))
+            tmp = Path(tempfile.mkdtemp(prefix="harness2-prop-", dir=_sandbox_root()))
             try:
                 if context_dir and Path(context_dir).is_dir():
                     shutil.copytree(context_dir, tmp / "context", dirs_exist_ok=True)
@@ -337,6 +337,10 @@ class Proposer:
         )
         env["XDG_DATA_HOME"] = str(cwd / ".ocdata")
         env["XDG_STATE_HOME"] = str(cwd / ".ocstate")
+        if _sandbox_mode() == "appcontainer":
+            # Sandboxed only: keep OpenCode off the user's global config and cache folders.
+            env["XDG_CONFIG_HOME"] = str(cwd / ".occfg")
+            env["XDG_CACHE_HOME"] = str(cwd / ".occache")
 
         cmd = [
             str(bun),
@@ -495,6 +499,24 @@ def _bun_path() -> Path:
     )
 
 
+def _sandbox_mode() -> str:
+    return os.environ.get("HARNESS2_SANDBOX", "").strip().lower()
+
+
+def _sandbox_root() -> Path | None:
+    """Own working folder for sandboxed sessions, so no ancestor is the user's home folder.
+
+    Default: sandbox-work/ inside this project's win/ folder; override with HARNESS2_SANDBOX_ROOT.
+    None = system temp (default mode).
+    """
+    if _sandbox_mode() != "appcontainer":
+        return None
+    default = Path(__file__).resolve().parents[2] / "sandbox-work"
+    root = Path(os.environ.get("HARNESS2_SANDBOX_ROOT") or default)
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
 def _run_child(
     cmd: list[str], cwd: Path, env: dict[str, str], wall: int, stdin_text: str
 ) -> subprocess.CompletedProcess:
@@ -503,7 +525,7 @@ def _run_child(
     Default (unset or "off") is the original direct subprocess.run. Sandbox failures raise and
     never fall back to an unsandboxed run. Any other value is rejected.
     """
-    mode = os.environ.get("HARNESS2_SANDBOX", "").strip().lower()
+    mode = _sandbox_mode()
     if mode in ("", "off"):
         return subprocess.run(
             cmd,
