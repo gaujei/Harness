@@ -1,16 +1,22 @@
-# 草稿（WIN-SYNC-07 S4）：網址與 SHA-256 已取自公開 GitHub Release（win-v0.1.0，已下載驗證）。
-# 注意：InstallerType 仍待定。wheel 不是 winget 原生安裝格式，需決定打包方式（zip+安裝腳本等）後再改。
+# 草稿（WIN-SYNC-07 S4）：網址與 SHA-256 取自公開 GitHub Release win-v0.1.0（zip 已下載驗證）。
+# 打包方式：zip 內含 wheel 與 install.cmd（老闆決定 2026-12-26）。
+# 待 winget validate 確認：NestedInstallerType 與 NestedInstallerFiles 的寫法（.cmd 是否可作為 nested installer）。
 PackageIdentifier: Harness2.Windows
 PackageVersion: 0.1.0
-InstallerType: TBD-待決定打包方式
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: install.cmd
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/gaujei/Harness/releases/download/win-v0.1.0/harness2_windows-0.1.0-py3-none-any.whl
-    InstallerSha256: EDAE04F5875BA32E6BD9C4A229389932B744F9FCF4F78EC979505EA33A1174
-# 安裝前提（老闆決定 5A）：winget、VS Build Tools、Git 全部列為必要。
+    InstallerUrl: https://github.com/gaujei/Harness/releases/download/win-v0.1.0/harness2_windows-0.1.0-zip.zip
+    InstallerSha256: 01A3E087D814E301C12882D5304172EF411FA21D06933E94AD27ED7ADB3DB08F
+# 安裝前提（老闆決定 5A 加上 2026-12-26 補充）：winget、VS Build Tools、Git，以及 Python 3.12 全部列為必要。
+# Python 3.12 套件識別碼待 winget search 核對。
 Dependencies:
   PackageDependencies:
     - PackageIdentifier: Git.Git
     - PackageIdentifier: Microsoft.VisualStudio.2022.BuildTools
+    - PackageIdentifier: Python.Python.3.12
 ManifestType: installer
 ManifestVersion: 1.6.0
