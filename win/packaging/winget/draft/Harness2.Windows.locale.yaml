@@ -2,9 +2,9 @@
 PackageIdentifier: Harness2.Windows
 PackageVersion: 0.1.0
 PackageLocale: en-US
-Publisher: TBD-由老闆確認
+Publisher: Harness² Windows Adaptation Contributors
 PackageName: Harness2 (Windows)
-License: TBD-由老闆確認
+License: Apache-2.0
 ShortDescription: Recursive agent harnessing with local models (Windows port).
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

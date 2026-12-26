@@ -1,11 +1,12 @@
-# 草稿（WIN-SYNC-07 S4）：網址與 SHA-256 尚未提供，以下為 TBD，不可直接提交。
+# 草稿（WIN-SYNC-07 S4）：網址與 SHA-256 已取自公開 GitHub Release（win-v0.1.0，已下載驗證）。
+# 注意：InstallerType 仍待定。wheel 不是 winget 原生安裝格式，需決定打包方式（zip+安裝腳本等）後再改。
 PackageIdentifier: Harness2.Windows
 PackageVersion: 0.1.0
-InstallerType: zip
+InstallerType: TBD-待決定打包方式
 Installers:
   - Architecture: x64
-    InstallerUrl: TBD-由老闆提供
-    InstallerSha256: TBD-由老闆提供
+    InstallerUrl: https://github.com/gaujei/Harness/releases/download/win-v0.1.0/harness2_windows-0.1.0-py3-none-any.whl
+    InstallerSha256: EDAE04F5875BA32E6BD9C4A229389932B744F9FCF4F78EC979505EA33A1174
 # 安裝前提（老闆決定 5A）：winget、VS Build Tools、Git 全部列為必要。
 Dependencies:
   PackageDependencies:
