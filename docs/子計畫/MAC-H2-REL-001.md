@@ -59,13 +59,13 @@
 ## MAC-H2-RELDOC-001｜安裝說明與 Formula 對齊
 
 - 目標：`macOS/docs/安裝說明.md` 的 Homebrew 段與實際 Formula、版本一致。
-- 依賴：MAC-H2-FORM-001 通過。
+- 依賴：原定 MAC-H2-FORM-001 通過；老闆 2026-12-27 在本窗說「把開工單狀態提交並推到 develop，寫說明檔案安裝方法」，說明檔先行改寫（Formula 仍是草稿，文件照實寫「草稿、未發布」）。
 - 改動範圍：`macOS/docs/安裝說明.md`、`macOS/docs/架構說明書.md` 中相關段落；可順帶處理 `macOS/packaging/README.md` 的「`v0.1.3`（見 `git tag`）」與已推送事實不同步的句子。
 - 驗收：文件中的版本、指令與 Formula 一致；沒有寫「已發布」而實際未發布。
-- 工作／驗證／審查：未開始（依賴未滿足）／NOT_RUN／未送審。
+- 工作／驗證／審查：說明檔與安裝檔現況已改寫（`macOS/docs/安裝說明.md` 新增現況、2.4 離線原始碼安裝、使用、限制、移除說明；`macOS/packaging/README.md` 改為產物與 Formula 現況）／新增 `macOS/tests/test_install_docs.py`（15 項，檢查文件與子命令雙向一致、文件中的指令行能被各子命令的 argparse 接受、版本、檔案存在、不宣稱已發布）；做法 A 的 `macOS/packaging/install.sh` 與 `macOS/tests/test_install_script.py`（78 項）；審查見清單 3q、3r／審查：寫手 Sonnet 5.5，複審 Opus 5.6 同家唯讀子代理（依第 36 條只高一階，35B 未參與，不記甲也不記乙，獨立性低於不同家），有條件 PASS；發現 M1–M5、L1–L8，M1–M5 與 L1–L3、L5、L6 已改，L4 已改為「本機指向、遠端未重驗」，L7（`develop` 的 `jb_opencode_runner.py` 比 `1873bdd` 多一處修改，開發者安裝不等於 `1873bdd`）未處理；改後未再送審。
 - 基準 SHA：dcd159a2f0cb0a51b1e5ebc5da126fe6f437b924。
-- 證據：尚無。
-- 下一步：等 FORM-001。
+- 證據：文件中的 `demo`、`run`、`judge`、`report` 流程已在拋棄式虛擬環境實跑（demo 2 個任務完成、report 100%）；`uninstall --list` 只列出不刪除；完整測試（repo 外複本，1608 項通過、1 項既有排除；2026-12-27）。審查見審查欄。
+- 下一步：Formula 填網址與雜湊（FORM-001，等老闆給散布位置）與 `brew install` 實測後，再把 Homebrew 段改成實際結果。
 
 作者與分工：本稿由 Harness2(mac) 窗寫；主計畫〈範圍一〉記「35B 寫文件與腳本、本窗自審」，實作時照此，審查者不是作者。
 
