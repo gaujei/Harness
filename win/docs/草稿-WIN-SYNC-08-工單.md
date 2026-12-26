@@ -24,6 +24,18 @@
 - **系統設定已授權（僅限本機測試）**：建立 AppContainer 設定檔，並設定工作目錄的權限，供 A1–A4 測試使用。
 - **仍不授權**：提交、推送、併 main、改安全核心的環境變數清單、安裝其他系統元件。提交與推送須另行授權。
 
+## 驗收結果（2026-12-26）
+
+| 項目 | 結果 | 證據 |
+|---|---|---|
+| A1 家目錄不可讀（含正向對照） | ✅ 通過 | `win/tests/test_sandbox_win.py`；對照組 `cmd /c exit 7` 回 7，沙箱內 `type` 家目錄探針失敗 |
+| A2 代理變數移除（任何大小寫） | ✅ 通過 | `test_sandbox_win.py` |
+| A3 外部 junction 被拒 | ✅ 通過 | `test_sandbox_win.py`（D4） |
+| A4 本機模型一次最小呼叫 | ✅ 通過（僅 `/api/tags`，未載入模型生成） | 沙箱內 curl 連 `127.0.0.1:11434` 回 200；非本機位址對照失敗（結束碼 7）。首次失敗原因：AppContainer 預設擋 loopback；已以 `CheckNetIsolation LoopbackExempt -a -p=<沙箱 SID>` 加例外（老闆 2026-12-26 授權） |
+| A5 全套測試 | ✅ 通過 | 410 passed（推送前全套執行結果） |
+
+**未完成（不影響 A1–A5 判定，但開關仍關閉）**：proposer 的完整路徑（真的用 `claude` 或 `opencode` 在沙箱內跑一次）尚未測試。`HARNESS2_SANDBOX=appcontainer` 預設關閉。
+
 ## 三之一、已決定（2026-12-26 老闆裁定）
 
 - **D1 = (b) AppContainer**（或低權限帳號）。建立 AppContainer 設定檔屬於**系統設定**，須老闆另外授權，本工單不含該授權。
