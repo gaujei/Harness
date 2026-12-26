@@ -10,7 +10,7 @@ NestedInstallerFiles:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/gaujei/Harness/releases/download/win-v0.1.0/harness2_windows-0.1.0-zip.zip
-    InstallerSha256: 01A3E087D814E301C12882D5304172EF411FA21D06933E94AD27ED7ADB3DB08F
+    InstallerSha256: DD88C98957C2ECDBED30DB99511148103EF65023EF28CF89A175BC79C6563EB8
 # 安裝前提（老闆決定 5A 加上 2026-12-26 補充）：winget、VS Build Tools、Git，以及 Python 3.12 全部列為必要。
 # Python 3.12 套件識別碼待 winget search 核對。
 Dependencies:
