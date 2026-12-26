@@ -1,0 +1,15 @@
+# 草稿（WIN-SYNC-07 S4）：網址與 SHA-256 尚未提供，以下為 TBD，不可直接提交。
+PackageIdentifier: Harness2.Windows
+PackageVersion: 0.1.0
+InstallerType: zip
+Installers:
+  - Architecture: x64
+    InstallerUrl: TBD-由老闆提供
+    InstallerSha256: TBD-由老闆提供
+# 安裝前提（老闆決定 5A）：winget、VS Build Tools、Git 全部列為必要。
+Dependencies:
+  PackageDependencies:
+    - PackageIdentifier: Git.Git
+    - PackageIdentifier: Microsoft.VisualStudio.2022.BuildTools
+ManifestType: installer
+ManifestVersion: 1.6.0

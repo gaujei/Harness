@@ -1,0 +1,7 @@
+# 草稿（WIN-SYNC-07 S4）：只寫檔案，未提交到 winget 社群倉庫。
+# 套件識別碼、發行者名稱由老闆確認後才定案。
+PackageIdentifier: Harness2.Windows
+PackageVersion: 0.1.0
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.6.0

@@ -1,0 +1,10 @@
+# 草稿（WIN-SYNC-07 S4）：發行者與授權資訊待老闆確認。
+PackageIdentifier: Harness2.Windows
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: TBD-由老闆確認
+PackageName: Harness2 (Windows)
+License: TBD-由老闆確認
+ShortDescription: Recursive agent harnessing with local models (Windows port).
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
