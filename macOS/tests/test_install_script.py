@@ -69,6 +69,10 @@ BACKEND = textwrap.dedent('''
 ''')
 
 PYPROJECT = textwrap.dedent('''
+    [project]
+    name = "harness2"
+    version = "9.8.7"
+
     [build-system]
     requires = ["fakebuilddep"]
     build-backend = "backend"
@@ -556,3 +560,38 @@ def test_a_link_to_a_folder_with_a_newline_in_its_name_is_refused(source, home, 
     link = tmp_path / "link"
     link.symlink_to(real)
     assert _run(source, home, "--prefix", str(link / "x"), "--yes").returncode == 2
+
+
+def _tree(directory: Path) -> set:
+    return {p.relative_to(directory) for p in directory.rglob("*")}
+
+
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_help_goes_to_stdout_in_the_common_order_and_writes_nothing(source, home, tmp_path, flag):
+    before = _tree(tmp_path)
+    r = _run(source, home, flag, use_python=False)
+    assert r.returncode == 0 and r.stderr == ""
+    positions = [r.stdout.find(w) for w in ("harness2-install：", "用法：", "參數：", "結束碼：", "環境變數：")]
+    assert all(p >= 0 for p in positions) and positions == sorted(positions)
+    assert _tree(tmp_path) == before
+
+
+def test_version_is_one_line_and_matches_the_project(source, home, tmp_path):
+    before = _tree(tmp_path)
+    r = _run(source, home, "--version", use_python=False)
+    assert r.returncode == 0 and r.stderr == ""
+    assert r.stdout == "harness2-install 9.8.7\n", r.stdout
+    assert _tree(tmp_path) == before
+
+
+def test_errors_start_with_a_snake_case_code_and_do_not_print_the_home_folder(source, home, tmp_path):
+    r = _run(source, home, "--bogus", use_python=False)
+    assert r.returncode == 2 and r.stdout == ""
+    assert re.match(r"[a-z]+(_[a-z]+)*: \S", r.stderr) and "用法：" in r.stderr
+    (home / "env").mkdir()
+    (home / "env" / "mine").write_text("x", encoding="utf-8")
+    r = _run(source, home, "--prefix", str(home / "env"), "--yes")  # the message names the folder, under HOME
+    assert r.returncode == 2 and "~/env" in r.stderr and str(home) not in r.stderr
+    (source / "SHA256SUMS").unlink()
+    r = _run(source, home, "--prefix", str(tmp_path / "new"), "--yes")
+    assert r.returncode == 1 and r.stderr.startswith("check_failed: ")

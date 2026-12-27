@@ -20,16 +20,48 @@ PYTHON="${HARNESS2_PYTHON:-}"
 YES=0
 SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && /bin/pwd -P)
 
+VERSION=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "${SRC}/pyproject.toml" 2>/dev/null | head -n 1)
+PHASE=check_failed
+
 say() { printf '%s\n' "$*"; }
-fail() { say "錯誤：$*" >&2; exit 1; }
-usage_error() { say "用法錯誤：$*" >&2; say "用法：sh install.sh --prefix <絕對路徑> [--python <絕對路徑>] [--yes]" >&2; exit 2; }
+# 錯誤一律走 stderr：固定的 snake_case 代碼 + 一句人話；家目錄以 ~ 顯示，不印完整家目錄路徑。
+err() {
+    msg=$(printf '%s' "$2" | sed "s#${HOME:-/nonexistent-home}#~#g")
+    printf '%s: %s\n' "$1" "$msg" >&2
+}
+fail() { err "$PHASE" "$*"; exit 1; }
+print_usage() { say "用法：sh install.sh --prefix <絕對路徑> [--python <絕對路徑>] [--yes]"; }
+usage_error() { err usage_error "$*"; print_usage >&2; exit 2; }
+print_help() {
+    say "harness2-install：把 Harness² 從解壓縮資料夾內的 wheelhouse 離線安裝到你指定的虛擬環境。"
+    say "不加 --yes 只預演，不寫任何東西；不 sudo、不連網、不改 PATH 或 shell 設定、不開埠、不開機自啟。"
+    say ""
+    print_usage
+    say ""
+    say "參數："
+    say "  --prefix <絕對路徑>   必填。安裝資料夾，必須不存在或是空資料夾，且不可在系統目錄或來源資料夾內"
+    say "  --python <絕對路徑>   Python 3.11 以上；也可用環境變數 HARNESS2_PYTHON"
+    say "  --yes                 真的安裝（預設只預演）"
+    say "  --version             印出版本後結束"
+    say "  -h, --help            印出這份說明後結束"
+    say ""
+    say "結束碼："
+    say "  0  完成（或預演已顯示）"
+    say "  1  已執行但失敗：機器缺條件、檔案核對不符、安裝步驟失敗"
+    say "  2  用法錯誤，或無法確認狀態（參數不對、安裝資料夾不合格）"
+    say ""
+    say "環境變數："
+    say "  HARNESS2_PYTHON  --python 的預設值"
+    say "  其餘與 pip／Python 有關的變數在安裝時一律被忽略（用乾淨環境執行）"
+}
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --prefix) [ $# -ge 2 ] || usage_error "--prefix 需要一個路徑"; PREFIX="$2"; shift 2 ;;
         --python) [ $# -ge 2 ] || usage_error "--python 需要一個路徑"; PYTHON="$2"; shift 2 ;;
         --yes) YES=1; shift ;;
-        -h|--help) say "用法：sh install.sh --prefix <絕對路徑> [--python <絕對路徑>] [--yes]"; say "不加 --yes 只預演，不寫任何東西。"; exit 0 ;;
+        -h|--help) print_help; exit 0 ;;
+        --version) [ -n "$VERSION" ] || usage_error "讀不到版本（找不到 pyproject.toml 的 version）"; say "harness2-install $VERSION"; exit 0 ;;
         *) usage_error "不認得的參數：$1" ;;
     esac
 done
@@ -118,6 +150,7 @@ fi
 # ---- 安裝 -----------------------------------------------------------------------------
 # 先設好 trap 再建暫存夾（收到訊號時不會留下半途的暫存夾）。
 WORK=""
+PHASE=install_failed
 cleanup() { [ -n "$WORK" ] && [ -d "$WORK" ] && rm -rf "$WORK"; }
 trap cleanup EXIT
 trap 'exit 130' INT
