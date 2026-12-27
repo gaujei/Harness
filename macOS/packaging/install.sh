@@ -20,35 +20,56 @@ PYTHON="${HARNESS2_PYTHON:-}"
 YES=0
 SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && /bin/pwd -P)
 
-VERSION=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "${SRC}/pyproject.toml" 2>/dev/null | head -n 1)
+VERSION=$(awk '/^\[/ { in_project = ($0 == "[project]"); next } in_project && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' "${SRC}/pyproject.toml" 2>/dev/null)
 PHASE=check_failed
 
 say() { printf '%s\n' "$*"; }
 # 錯誤一律走 stderr：固定的 snake_case 代碼 + 一句人話；家目錄以 ~ 顯示，不印完整家目錄路徑。
+# 遮蔽用純 shell 字串比對（不用 sed：HOME 含 # [ \ * 或非法位元組時 sed 會出錯或漏遮）；
+# HOME 與它解開符號連結後的實體路徑都遮；後面緊接檔名字元時不換（避免 /home/plain 誤遮 /home/plainX）。
+mask_home() {
+    mh_rest=$1
+    for mh_home in "${HOME:-}" "$(cd -P -- "${HOME:-/nonexistent-home}" 2>/dev/null && /bin/pwd -P)"; do
+        mh_home=${mh_home%/}
+        [ -n "$mh_home" ] || continue
+        mh_out=""
+        while :; do
+            case "$mh_rest" in *"$mh_home"*) ;; *) break ;; esac
+            mh_before=${mh_rest%%"$mh_home"*}
+            mh_after=${mh_rest#*"$mh_home"}
+            case "$mh_after" in
+                [A-Za-z0-9._-]*) mh_out="${mh_out}${mh_before}${mh_home}" ;;
+                *) mh_out="${mh_out}${mh_before}~" ;;
+            esac
+            mh_rest=$mh_after
+        done
+        mh_rest="${mh_out}${mh_rest}"
+    done
+    printf '%s' "$mh_rest"
+}
 err() {
-    msg=$(printf '%s' "$2" | sed "s#${HOME:-/nonexistent-home}#~#g")
-    printf '%s: %s\n' "$1" "$msg" >&2
+    printf '%s: %s\n' "$1" "$(mask_home "$2")" >&2
 }
 fail() { err "$PHASE" "$*"; exit 1; }
 print_usage() { say "用法：sh install.sh --prefix <絕對路徑> [--python <絕對路徑>] [--yes]"; }
 usage_error() { err usage_error "$*"; print_usage >&2; exit 2; }
 print_help() {
     say "harness2-install：把 Harness² 從解壓縮資料夾內的 wheelhouse 離線安裝到你指定的虛擬環境。"
-    say "不加 --yes 只預演，不寫任何東西；不 sudo、不連網、不改 PATH 或 shell 設定、不開埠、不開機自啟。"
     say ""
     print_usage
     say ""
     say "參數："
     say "  --prefix <絕對路徑>   必填。安裝資料夾，必須不存在或是空資料夾，且不可在系統目錄或來源資料夾內"
     say "  --python <絕對路徑>   Python 3.11 以上；也可用環境變數 HARNESS2_PYTHON"
-    say "  --yes                 真的安裝（預設只預演）"
+    say "  --yes                 真的安裝；不加只預演、不寫任何東西（本腳本不 sudo、不連網、不改 PATH、不開埠、不開機自啟）"
     say "  --version             印出版本後結束"
     say "  -h, --help            印出這份說明後結束"
     say ""
     say "結束碼："
     say "  0  完成（或預演已顯示）"
     say "  1  已執行但失敗：機器缺條件、檔案核對不符、安裝步驟失敗"
-    say "  2  用法錯誤，或無法確認狀態（參數不對、安裝資料夾不合格）"
+    say "  2  用法錯誤，或無法確認狀態（參數不對、安裝資料夾不合格、讀不到版本）"
+    say "  129、130、143  被 HUP、INT、TERM 中斷（暫存資料夾已清；不會刪安裝資料夾）"
     say ""
     say "環境變數："
     say "  HARNESS2_PYTHON  --python 的預設值"
@@ -61,7 +82,7 @@ while [ $# -gt 0 ]; do
         --python) [ $# -ge 2 ] || usage_error "--python 需要一個路徑"; PYTHON="$2"; shift 2 ;;
         --yes) YES=1; shift ;;
         -h|--help) print_help; exit 0 ;;
-        --version) [ -n "$VERSION" ] || usage_error "讀不到版本（找不到 pyproject.toml 的 version）"; say "harness2-install $VERSION"; exit 0 ;;
+        --version) [ -n "$VERSION" ] || { err version_unknown "讀不到版本（請在解壓縮資料夾內執行；找不到 pyproject.toml 的 [project] version）"; exit 2; }; say "harness2-install $VERSION"; exit 0 ;;
         *) usage_error "不認得的參數：$1" ;;
     esac
 done

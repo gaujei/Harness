@@ -284,6 +284,7 @@ def test_a_failed_build_keeps_the_folder_and_says_where_it_is(source, home, tmp_
     prefix = tmp_path / "env"
     r = _run(source, home, "--prefix", str(prefix), "--yes")
     assert r.returncode == 1 and prefix.is_dir() and str(prefix) in r.stderr
+    assert r.stderr.strip().splitlines()[-1].startswith("install_failed: ")  # not check_failed: the install phase had begun
     assert not [p for p in tmp_path.glob("harness2-install.*")]
 
 
@@ -562,18 +563,17 @@ def test_a_link_to_a_folder_with_a_newline_in_its_name_is_refused(source, home, 
     assert _run(source, home, "--prefix", str(link / "x"), "--yes").returncode == 2
 
 
-def _tree(directory: Path) -> set:
-    return {p.relative_to(directory) for p in directory.rglob("*")}
-
-
 @pytest.mark.parametrize("flag", ["--help", "-h"])
 def test_help_goes_to_stdout_in_the_common_order_and_writes_nothing(source, home, tmp_path, flag):
     before = _tree(tmp_path)
     r = _run(source, home, flag, use_python=False)
     assert r.returncode == 0 and r.stderr == ""
+    assert r.stdout.split("\n")[1] == ""  # exactly one purpose line, then a blank line
     positions = [r.stdout.find(w) for w in ("harness2-install：", "用法：", "參數：", "結束碼：", "環境變數：")]
     assert all(p >= 0 for p in positions) and positions == sorted(positions)
     assert _tree(tmp_path) == before
+    for needle in ("  --prefix ", "  --python ", "  --yes ", "  --version ", "  -h, --help ", "HARNESS2_PYTHON", "  0  ", "  1  ", "  2  ", "129", "130", "143"):
+        assert needle in r.stdout, needle
 
 
 def test_version_is_one_line_and_matches_the_project(source, home, tmp_path):
@@ -595,3 +595,40 @@ def test_errors_start_with_a_snake_case_code_and_do_not_print_the_home_folder(so
     (source / "SHA256SUMS").unlink()
     r = _run(source, home, "--prefix", str(tmp_path / "new"), "--yes")
     assert r.returncode == 1 and r.stderr.startswith("check_failed: ")
+
+
+def test_version_needs_a_readable_project_version(source, home):
+    (source / "pyproject.toml").write_text("[tool.x]\nversion = \"0.0.1\"\n[project]\nname = \"x\"\n", encoding="utf-8")
+    r = _run(source, home, "--version", use_python=False)
+    assert r.returncode == 2 and r.stdout == "" and r.stderr.startswith("version_unknown: ")
+    (source / "pyproject.toml").write_text("[tool.x]\nversion = \"0.0.1\"\n[project]\nversion = \"1.2.3\"\n", encoding="utf-8")
+    r = _run(source, home, "--version", use_python=False)
+    assert r.returncode == 0 and r.stdout == "harness2-install 1.2.3\n"
+
+
+@pytest.mark.parametrize("name", ["a#b", "a[1]", "a*b", "a\\b", "a&b", "中文 家", "plain"])
+def test_the_home_folder_is_hidden_whatever_it_is_called(source, tmp_path, name):
+    odd_home = tmp_path / name
+    odd_home.mkdir()
+    (odd_home / "env").mkdir()
+    (odd_home / "env" / "mine").write_text("x", encoding="utf-8")
+    (tmp_path / (name + "X")).mkdir()
+    r = _run(source, odd_home, "--prefix", str(odd_home / "env"), "--yes")
+    assert r.returncode == 2
+    assert "~/env" in r.stderr and str(odd_home) not in r.stderr
+    assert "不是空資料夾" in r.stderr  # the human sentence must survive
+    full = tmp_path / (name + "X") / "env2"
+    full.mkdir()
+    (full / "mine").write_text("x", encoding="utf-8")
+    r = _run(source, odd_home, "--prefix", str(full), "--yes")
+    assert r.returncode == 2 and "~" not in r.stderr and str(full) in r.stderr  # look-alike is not the home
+
+
+def test_the_home_folder_is_hidden_when_home_is_a_symlink(source, tmp_path):
+    real = tmp_path / "real-home"
+    (real / "env").mkdir(parents=True)
+    (real / "env" / "mine").write_text("x", encoding="utf-8")
+    link = tmp_path / "link-home"
+    link.symlink_to(real)
+    r = _run(source, link, "--prefix", str(link / "env"), "--yes")  # the script resolves the prefix to real-home
+    assert r.returncode == 2 and str(real) not in r.stderr and "~/env" in r.stderr
