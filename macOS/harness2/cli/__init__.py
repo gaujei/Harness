@@ -28,6 +28,8 @@ import argparse
 import importlib
 import sys
 
+from .. import __version__
+
 __all__ = ["main"]
 
 # Subcommand -> module whose `main(argv)` implements it.
@@ -94,6 +96,12 @@ def main(argv: list[str] | None = None) -> int:
     commands = sorted([*_FORWARDED, *_LOCAL])
     parser.add_argument("command", nargs="?", choices=commands, metavar="command",
                         help="one of: " + ", ".join(commands))
+    parser.add_argument("--version", action="store_true", help="print 'harness2 <version>' and exit")
+    if argv and argv[0] == "--version":
+        args = parser.parse_args(argv)
+        if args.version:
+            print(f"harness2 {__version__}")
+            return 0
     if not argv or argv[0] in ("-h", "--help"):
         parser.print_help()
         return 0
