@@ -42,6 +42,14 @@ _FORWARDED = {
 _LOCAL = ("status", "switch", "unload", "check-env")
 
 
+class _CodedParser(argparse.ArgumentParser):
+    """Argument errors go to stderr with a fixed code: `invalid_argument: <message>`; exit 2."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: invalid_argument: {message}\n")
+
+
 def _cmd_status() -> int:
     from ..platform import check_development_environment
     from ..platform.model_manager import get_status, lms_installed, ollama_installed
@@ -73,7 +81,7 @@ def _cmd_switch(alias: str) -> int:
 
     if alias not in list_available_models():
         print(
-            f"unknown model alias {alias!r}; choose from {list_available_models()}",
+            f"unknown_model_alias: unknown model alias {alias!r}; choose from {list_available_models()}",
             file=sys.stderr,
         )
         return 2
@@ -116,15 +124,22 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         parser.print_help()
         return 0
+    if argv[0] == "--version":
+        from .. import __version__
+
+        print(f"harness2-windows {__version__}")
+        return 0
     if argv[0] not in commands:
-        parser.error(f"invalid command {argv[0]!r} (choose from {', '.join(commands)})")
+        parser.error(
+            f"invalid_command: invalid command {argv[0]!r} (choose from {', '.join(commands)})"
+        )
     command, rest = argv[0], argv[1:]
 
     if command in _FORWARDED:
         module = importlib.import_module(f".{_FORWARDED[command]}", __name__)
         return int(module.main(rest) or 0)
 
-    sub = argparse.ArgumentParser(prog=f"harness2 {command}")
+    sub = _CodedParser(prog=f"harness2 {command}")
     if command == "switch":
         sub.add_argument("alias", help="model alias (e.g. moe, 35b, 27b, o64, ollama)")
     args = sub.parse_args(rest)
