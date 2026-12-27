@@ -26,7 +26,7 @@ PHASE=check_failed
 say() { printf '%s\n' "$*"; }
 # 錯誤一律走 stderr：固定的 snake_case 代碼 + 一句人話；家目錄以 ~ 顯示，不印完整家目錄路徑。
 # 遮蔽用純 shell 字串比對（不用 sed：HOME 含 # [ \ * 或非法位元組時 sed 會出錯或漏遮）；
-# HOME 與它解開符號連結後的實體路徑都遮；後面緊接檔名字元時不換（避免 /home/plain 誤遮 /home/plainX）。
+# HOME 與它解開符號連結後的實體路徑都遮；後面緊接檔名字元時不換（避免家目錄名 plain 誤遮同層的 plainX）。
 mask_home() {
     mh_rest=$1
     for mh_home in "${HOME:-}" "$(cd -P -- "${HOME:-/nonexistent-home}" 2>/dev/null && /bin/pwd -P)"; do
