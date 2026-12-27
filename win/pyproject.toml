@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harness2-windows"
-version = "0.1.0"
+version = "0.1.1"
 description = "Harness² Windows Adaptation: Platform-specific modules for Windows development"
 readme = "README.md"
 license = "Apache-2.0"
@@ -29,6 +29,8 @@ harness2-bridge = "harness2.cli.bridge:main"
 
 [tool.setuptools.packages.find]
 include = ["harness2*"]
+# benchmarks: not used by any shipped code path; excluded until its third-party licenses are verified.
+exclude = ["harness2.benchmarks", "harness2.benchmarks.*"]
 
 [tool.ruff]
 target-version = "py312"

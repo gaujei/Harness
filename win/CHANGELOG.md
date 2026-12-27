@@ -1,5 +1,11 @@
 # 變更紀錄（Harness² Windows 版）
 
+## 0.1.1
+
+- 打包排除 `harness2.benchmarks`（未核對第三方授權，核心程式不使用）。
+- 版本號同步更新為 0.1.1；`install.cmd` 改為安裝 0.1.1 wheel。
+- 其餘行為與 0.1.0 相同。
+
 ## 0.1.0
 
 首次發布（GitHub Release `win-v0.1.0`）。
