@@ -21,4 +21,6 @@ py -3.12 -m pytest tests
 - 模型別名已改為 GGUF，對應的 Hugging Face repo 已確認存在且未設閘：`lmstudio-community/Qwen3.6-35B-A3B-GGUF`（`moe`/`35b`）、`lmstudio-community/Qwen3.8-27B-GGUF`（`27b`）。`o64`/`ollama` 使用 Ollama 的 `hf.co/…:Q4_K_M` 格式。LM Studio 載入後的實際模型 key 仍需在有 LM Studio 的 Windows 機器上用 `lms ls` 對照（Phase 5b）。
 - Codex 與 bun 的執行檔在 Windows 上自動加 `.exe`，預設 Codex 路徑為 `%LOCALAPPDATA%\\codex-dist`。
 
-詳見 `docs/開發計畫書.md`。授權：Apache-2.0。
+詳見 `docs/開發計畫書.md`。授權：Apache-2.0（見 `LICENSE`）。
+
+本版是 Google Research 的 Harness² 專案（[google-research/harness2](https://github.com/google-research/harness2)，Apache-2.0）的 Windows 移植版，來源與修改說明見 `NOTICE`。第三方模型與外部工具各有自己的授權，商用前請逐一確認。

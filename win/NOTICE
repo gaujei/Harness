@@ -1,0 +1,22 @@
+Harness² Windows Adaptation
+Copyright 2026 Harness² Windows Adaptation Contributors
+
+This product is a Windows adaptation of Harness² (Recursive Agent Harnessing for an
+Open World), originally developed by Google Research:
+  https://github.com/google-research/harness2
+  Paper: arXiv:2610.14224
+
+The upstream project is licensed under the Apache License, Version 2.0. A copy of that
+license is included as LICENSE in this directory. The upstream project states that it is
+a research release and not an officially supported Google product.
+
+Modifications in this adaptation (summary):
+- Windows process launching (no cmd.exe), file locking via msvcrt, direct calls to
+  lms.exe and ollama.exe, Windows path handling.
+- Optional AppContainer sandbox launcher for the OpenCode proposer (off by default).
+- Replacement of Google Cloud Vertex API calls with Windows-compatible stubs.
+- Command-line additions: --version, fixed error codes on stderr.
+
+Third-party components are not included in this package and keep their own licenses,
+including local models (for example Qwen and Gemma families), OpenCode, bun and the
+Claude CLI. Check each component's license before commercial use.
