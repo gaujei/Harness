@@ -104,13 +104,22 @@ def _encodable(text: str, stream: object) -> str:
     return text
 
 
+def _visible(text: str) -> str:
+    """`text` with every non-printable character written as its escape (ESC becomes `\\x1b`)."""
+    # A message can quote what the user typed; a raw control character in it (a terminal escape
+    # sequence, NUL, DEL) would act on the terminal instead of being shown.
+    return "".join(ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii")
+                   for ch in text)
+
+
 class _Parser(argparse.ArgumentParser):
     """Top-level parser: usage errors carry the `usage_error:` code packaging/install.sh uses."""
 
     def error(self, message: str) -> NoReturn:
         # The usage line, then exactly one `usage_error: <sentence>` line on stderr; exit 2.
+        # Line breaks are folded into spaces first; what is still non-printable is then escaped.
         self.print_usage(sys.stderr)
-        self.exit(2, f"usage_error: {' '.join(str(message).splitlines())}\n")
+        self.exit(2, f"usage_error: {_visible(' '.join(str(message).splitlines()))}\n")
 
     def print_help(self, file=None) -> None:
         # argparse does the writing, so its rules hold: with no stdout (`harness2 --help >&-` leaves

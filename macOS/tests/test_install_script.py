@@ -547,6 +547,9 @@ def test_each_stop_signal_ends_the_script_with_its_own_code_and_leaves_no_temp_f
                             stderr=subprocess.PIPE, text=True, start_new_session=True,
                             # a test run started with `&` (INT) or `nohup` (HUP) inherits an ignored signal,
                             # which a shell can not trap; give the script the default disposition a terminal would
+                            # preexec_fn is not thread-safe (subprocess docs: with threads the child may deadlock
+                            # before exec). Accepted here: the parent pytest process is assumed single-threaded
+                            # and the hook only calls signal.signal.
                             preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL)
                                                 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])
     for _ in range(100):

@@ -164,3 +164,29 @@ def test_version_then_help_on_an_ascii_only_stdout_prints_the_help(tmp_path):
     assert b"Traceback" not in r.stderr
     text = r.stdout.decode("ascii")  # raises if anything outside ASCII was written
     assert "usage:" in text and "Harness?" in text
+
+
+@pytest.mark.parametrize("raw,shown", [("\x1b[31m", "\\x1b[31m"), ("\x00", "\\x00"), ("\x7f", "\\x7f"),
+                                       ("\t", "\\t"), ("\x9b", "\\x9b"), ("\u202e", "\\u202e")])
+def test_a_control_character_in_an_argument_is_shown_as_its_escape(raw, shown, capsys):
+    # `--version` then an unknown option: argparse puts the argument in the message as typed (no repr)
+    message = _usage_error(["--version", f"--a{raw}b"], capsys)
+    assert message.endswith(f"--a{shown}b")
+    assert raw not in message and all(ch.isprintable() for ch in message)
+
+
+def test_control_characters_next_to_a_line_break_still_give_one_line(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--version", "--a\nb\x1b[31mc\x00d\x7fe"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    lines = err.splitlines()
+    assert lines[-1].startswith("usage_error: ") and lines[-1].endswith("--a b\\x1b[31mc\\x00d\\x7fe")
+    assert len([line for line in lines if line.startswith("usage_error:")]) == 1
+    assert err.endswith("\n") and not err.endswith("\n\n")
+    assert not {"\x1b", "\x00", "\x7f"} & set(err)
+
+
+@pytest.mark.parametrize("typed", ["--中文²", "--a\\x1bb"])
+def test_printable_text_is_left_as_typed(typed, capsys):
+    assert _usage_error(["--version", typed], capsys).endswith(f": {typed}")
