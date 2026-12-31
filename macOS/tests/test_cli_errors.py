@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -128,3 +129,38 @@ def test_help_with_no_stdout_on_an_ascii_stderr_does_not_raise(monkeypatch):
     assert main(["--help"]) == 0
     stream.flush()
     assert b"usage:" in raw.getvalue() and b"Harness?" in raw.getvalue()
+
+
+def test_help_with_stdout_really_closed_goes_to_stderr(tmp_path):
+    # `harness2 --help >&-`: descriptor 1 is closed before exec, so the child has no sys.stdout.
+    r = subprocess.run([sys.executable, "-m", "harness2.cli", "--help"], cwd=tmp_path,
+                       stderr=subprocess.PIPE, env=ENV, preexec_fn=lambda: os.close(1))
+    assert r.returncode == 0, r.stderr
+    assert b"usage:" in r.stderr and b"Traceback" not in r.stderr
+
+
+def test_help_with_neither_stdout_nor_stderr_returns_zero(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main(["--help"]) == 0
+
+
+def test_other_line_breaks_in_an_argument_do_not_add_a_line(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--version", "--a\rb\u2028c\nd"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    lines = err.splitlines()
+    assert lines[-1].startswith("usage_error: ") and lines[-1].endswith("--a b c d")
+    assert len([line for line in lines if line.startswith("usage_error:")]) == 1
+    assert err.endswith("\n") and not err.endswith("\n\n")
+
+
+def test_version_then_help_on_an_ascii_only_stdout_prints_the_help(tmp_path):
+    r = subprocess.run([sys.executable, "-m", "harness2.cli", "--version", "--help"],
+                       cwd=tmp_path, capture_output=True,
+                       env={**ENV, "PYTHONIOENCODING": "ascii"})
+    assert r.returncode == 0, r.stderr
+    assert b"Traceback" not in r.stderr
+    text = r.stdout.decode("ascii")  # raises if anything outside ASCII was written
+    assert "usage:" in text and "Harness?" in text
