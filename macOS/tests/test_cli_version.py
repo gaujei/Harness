@@ -44,14 +44,16 @@ def test_an_unknown_argument_returns_two_and_prints_usage(capsys):
     with pytest.raises(SystemExit) as exc:
         main(["--bogus"])
     assert exc.value.code == 2
-    assert "usage:" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "usage:" in err and err.splitlines()[-1].startswith("usage_error: ")
 
 
 def test_version_with_an_extra_argument_returns_two(capsys):
     with pytest.raises(SystemExit) as exc:
         main(["--version", "unexpected"])
     assert exc.value.code == 2
-    assert "usage:" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "usage:" in err and err.splitlines()[-1].startswith("usage_error: ")
 
 
 @pytest.mark.parametrize("argv", [["--version", "demo"], ["--version", "status"], ["--version", "--bogus"],
@@ -62,6 +64,7 @@ def test_version_takes_no_other_argument_and_no_abbreviation(argv, capsys):
     assert exc.value.code == 2
     out = capsys.readouterr()
     assert "usage:" in out.err and out.out == ""
+    assert out.err.splitlines()[-1].startswith("usage_error: ") and ": error:" not in out.err
 
 
 def test_version_does_not_run_a_subcommand(monkeypatch, capsys):
@@ -117,7 +120,8 @@ def test_local_commands_reject_extra_arguments_without_running(command, extra, m
     with pytest.raises(SystemExit) as exc:
         cli.main([command, extra])
     assert exc.value.code == 2 and called == []
-    assert "usage:" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "usage:" in err and err.splitlines()[-1].startswith(f"usage_error: {command} takes no ")
 
 
 @pytest.mark.parametrize("command,attr", [("status", "_cmd_status"), ("check-env", "_cmd_check_env")])

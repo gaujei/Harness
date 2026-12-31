@@ -1,0 +1,112 @@
+"""Top-level `harness2` usage errors (usage line, then `usage_error: ...`, exit 2) and ASCII help."""
+
+from __future__ import annotations
+
+import io
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from harness2.cli import main
+
+ROOT = Path(__file__).resolve().parents[1]
+ENV = {"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin"}
+
+
+def _usage_error(argv, capsys) -> str:
+    """Run `main(argv)`, check the shape every usage error shares, return its message."""
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+    out = capsys.readouterr()
+    lines = out.err.splitlines()
+    assert out.out == "" and ": error:" not in out.err
+    assert "usage:" in lines[0] and not lines[0].startswith("usage_error")
+    assert [n for n, line in enumerate(lines) if line.startswith("usage_error:")] == [len(lines) - 1]
+    assert lines[-1].startswith("usage_error: ") and lines[-1] != "usage_error: "
+    return lines[-1].removeprefix("usage_error: ")
+
+
+@pytest.mark.parametrize("argv", [["bogus"], ["--bogus"], ["-x"], ["--ver"], ["--version", "x"],
+                                  ["--version", "demo"], ["--version", "--bogus"], ["status", "x"],
+                                  ["check-env", "x"], ["status", ""]])
+def test_every_top_level_usage_error_ends_with_one_usage_error_line(argv, capsys):
+    assert _usage_error(argv, capsys)
+
+
+def test_an_unknown_command_is_named_with_the_choices(capsys):
+    message = _usage_error(["bogus"], capsys)
+    assert message.startswith("invalid command 'bogus' (choose from ") and "check-env" in message
+
+
+def test_version_followed_by_anything_is_a_usage_error(capsys):
+    assert "'x'" in _usage_error(["--version", "x"], capsys)
+    assert _usage_error(["--version", "demo"], capsys) == "--version takes no other argument"
+
+
+@pytest.mark.parametrize("command", ["status", "check-env"])
+def test_local_command_with_an_extra_word_does_not_run(command, monkeypatch, capsys):
+    import harness2.cli as cli
+
+    called = []
+    monkeypatch.setattr(cli, "_cmd_status", lambda: called.append(1) or 0)
+    monkeypatch.setattr(cli, "_cmd_check_env", lambda: called.append(2) or 0)
+    assert _usage_error([command, "x"], capsys) == f"{command} takes no arguments (got 'x')"
+    assert called == []
+
+
+def test_a_line_break_in_an_argument_does_not_add_a_line(capsys):
+    assert _usage_error(["--version", "--a\nb"], capsys).endswith("--a b")
+
+
+@pytest.mark.parametrize("argv", [["bogus"], ["--version", "x"], ["status", "x"]])
+def test_usage_errors_through_the_real_entry_point(argv, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "harness2.cli", *argv], cwd=tmp_path,
+                       capture_output=True, text=True, env=ENV)
+    assert r.returncode == 2 and r.stdout == "", r.stderr
+    lines = r.stderr.splitlines()
+    assert "usage:" in lines[0] and lines[-1].startswith("usage_error: ")
+    assert "Traceback" not in r.stderr and ": error:" not in r.stderr
+
+
+@pytest.mark.parametrize("command", ["switch", "unload"])
+def test_refused_commands_keep_their_own_message(command, capsys):
+    assert main([command, "x"]) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and out.err.startswith(f"{command} is disabled: ")
+    assert "usage" not in out.err
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["-h"], []])
+def test_help_on_an_ascii_only_stdout_returns_zero_without_a_traceback(argv, tmp_path):
+    r = subprocess.run([sys.executable, "-m", "harness2.cli", *argv], cwd=tmp_path,
+                       capture_output=True, env={**ENV, "PYTHONIOENCODING": "ascii"})
+    assert r.returncode == 0, r.stderr
+    assert b"Traceback" not in r.stderr and b"UnicodeEncodeError" not in r.stderr
+    text = r.stdout.decode("ascii")  # raises if anything outside ASCII was written
+    assert "usage:" in text and "--version" in text and "Harness?" in text
+
+
+def test_help_in_the_c_locale_returns_zero_without_a_traceback(tmp_path):
+    r = subprocess.run([sys.executable, "-m", "harness2.cli", "--help"], cwd=tmp_path,
+                       capture_output=True, env={**ENV, "LANG": "C", "LC_ALL": "C"})
+    assert r.returncode == 0, r.stderr
+    assert b"Traceback" not in r.stderr and b"usage:" in r.stdout
+
+
+def test_help_keeps_the_superscript_where_the_stream_can_encode_it(capsys):
+    assert main(["--help"]) == 0
+    assert "Harness²" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("errors,expected", [("strict", b"Harness?"),
+                                             ("backslashreplace", b"Harness\\xb2")])
+def test_help_on_an_ascii_stream_follows_the_stream(errors, expected, monkeypatch):
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="ascii", errors=errors)
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["--help"]) == 0
+    stream.flush()
+    assert expected in raw.getvalue() and b"--version" in raw.getvalue()

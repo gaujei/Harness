@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import sys
+from typing import NoReturn
 
 from .. import __version__
 
@@ -85,10 +86,42 @@ def _cmd_check_env() -> int:
     return 0
 
 
+def _encodable(text: str, stream: object) -> str:
+    """`text` as `stream` can write it: what the stream's encoding lacks becomes `?`."""
+    encoding = getattr(stream, "encoding", None)
+    if not isinstance(encoding, str):
+        return text
+    errors = getattr(stream, "errors", None)
+    try:
+        text.encode(encoding, errors if isinstance(errors, str) else "strict")
+    except UnicodeEncodeError:
+        return text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+    except LookupError:  # a codec or error-handler name Python does not know: leave the text as is
+        pass
+    return text
+
+
+class _Parser(argparse.ArgumentParser):
+    """Top-level parser: usage errors carry the `usage_error:` code packaging/install.sh uses."""
+
+    def error(self, message: str) -> NoReturn:
+        # The usage line, then exactly one `usage_error: <sentence>` line on stderr; exit 2.
+        self.print_usage(sys.stderr)
+        self.exit(2, f"usage_error: {' '.join(str(message).splitlines())}\n")
+
+    def print_help(self, file=None) -> None:
+        # `²` on an ASCII-only stdout (PYTHONIOENCODING=ascii) must not raise UnicodeEncodeError.
+        file = sys.stdout if file is None else file
+        try:
+            file.write(_encodable(self.format_help(), file))
+        except (AttributeError, OSError):  # as argparse itself: no stream, or one that is closed
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """Dispatch `harness2 <command>`; returns the process exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="harness2",
         description="Harness² (macOS): recursive agent harnessing with local models.",
         epilog="Run `harness2 <command> --help` for a command's options.",
