@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import pytest
 
+import re
+from pathlib import Path
+
 from harness2 import __version__
 from harness2.cli import main
+
+_PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
 
 def test_help_exits_zero_and_lists_commands(capsys: pytest.CaptureFixture[str]) -> None:
@@ -40,3 +45,14 @@ def test_missing_required_argument_uses_invalid_argument_code(
     assert excinfo.value.code == 2
     err = capsys.readouterr().err
     assert "invalid_argument:" in err
+
+
+def test_version_matches_the_project_file() -> None:
+    text = _PYPROJECT.read_text(encoding="utf-8")
+    assert re.search(rf'^version = "{re.escape(__version__)}"', text, re.M)
+
+
+def test_version_output_is_one_semver_line(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--version"]) == 0
+    out = capsys.readouterr().out
+    assert re.fullmatch(r"harness2-windows \d+\.\d+\.\d+\n", out)
