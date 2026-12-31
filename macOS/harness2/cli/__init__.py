@@ -96,11 +96,13 @@ def main(argv: list[str] | None = None) -> int:
     commands = sorted([*_FORWARDED, *_LOCAL])
     parser.add_argument("command", nargs="?", choices=commands, metavar="command",
                         help="one of: " + ", ".join(commands))
-    parser.add_argument("--version", action="store_true", help="print 'harness2 <version>' and exit")
+    parser.add_argument("--version", action="store_true", help="print 'harness2-mac <version>' and exit")
     if argv and argv[0] == "--version":
         args = parser.parse_args(argv)
+        if args.command is not None:  # `--version demo` must not be read as "--version, then demo"
+            parser.error("--version takes no other argument")
         if args.version:
-            print(f"harness2 {__version__}")
+            print(f"harness2-mac {__version__}")
             return 0
     if not argv or argv[0] in ("-h", "--help"):
         parser.print_help()
@@ -116,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     if command in _REFUSED:
         print(_REFUSED[command], file=sys.stderr)
         return 2
+    if rest:  # status / check-env take no arguments; do not run them while ignoring what was typed
+        parser.error(f"{command} takes no arguments (got {' '.join(rest)!r})")
     if command == "status":
         return _cmd_status()
     return _cmd_check_env()
