@@ -116,7 +116,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="harness2",
         description="Harness² (Windows): recursive agent harnessing with local models.",
-        epilog="Run `harness2 <command> --help` for a command's options.",
+        epilog="Run `harness2 <command> --help` for a command's options. "
+        "Use `harness2 --version` to print the version and exit.",
     )
     commands = sorted([*_FORWARDED, *_LOCAL])
     parser.add_argument("command", nargs="?", choices=commands, metavar="command",

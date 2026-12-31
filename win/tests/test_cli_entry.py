@@ -47,6 +47,11 @@ def test_missing_required_argument_uses_invalid_argument_code(
     assert "invalid_argument:" in err
 
 
+def test_help_lists_version_and_still_returns_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--help"]) == 0
+    assert "--version" in capsys.readouterr().out
+
+
 def test_version_matches_the_project_file() -> None:
     text = _PYPROJECT.read_text(encoding="utf-8")
     assert re.search(rf'^version = "{re.escape(__version__)}"', text, re.M)
