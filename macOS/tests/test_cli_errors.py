@@ -110,3 +110,21 @@ def test_help_on_an_ascii_stream_follows_the_stream(errors, expected, monkeypatc
     assert main(["--help"]) == 0
     stream.flush()
     assert expected in raw.getvalue() and b"--version" in raw.getvalue()
+
+
+def test_help_with_no_stdout_goes_to_stderr_as_argparse_does(capsys, monkeypatch):
+    # capsys before monkeypatch: sys.stdout is put back before capsys restores its own streams.
+    monkeypatch.setattr(sys, "stdout", None)  # what `harness2 --help >&-` leaves
+    assert main(["--help"]) == 0
+    out = capsys.readouterr()
+    assert out.out == "" and "usage:" in out.err and "--version" in out.err
+
+
+def test_help_with_no_stdout_on_an_ascii_stderr_does_not_raise(monkeypatch):
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", stream)
+    assert main(["--help"]) == 0
+    stream.flush()
+    assert b"usage:" in raw.getvalue() and b"Harness?" in raw.getvalue()

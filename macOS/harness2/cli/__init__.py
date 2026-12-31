@@ -87,7 +87,10 @@ def _cmd_check_env() -> int:
 
 
 def _encodable(text: str, stream: object) -> str:
-    """`text` as `stream` can write it: what the stream's encoding lacks becomes `?`."""
+    """`text` as `stream` can write it: what the stream's encoding lacks becomes `?`.
+
+    A stream that names no encoding (`None` included) leaves the text as it is.
+    """
     encoding = getattr(stream, "encoding", None)
     if not isinstance(encoding, str):
         return text
@@ -110,12 +113,13 @@ class _Parser(argparse.ArgumentParser):
         self.exit(2, f"usage_error: {' '.join(str(message).splitlines())}\n")
 
     def print_help(self, file=None) -> None:
-        # `²` on an ASCII-only stdout (PYTHONIOENCODING=ascii) must not raise UnicodeEncodeError.
+        # argparse does the writing, so its rules hold: with no stdout (`harness2 --help >&-` leaves
+        # sys.stdout as None) the help goes to stderr instead of vanishing. The text is first fitted
+        # to the stream that will receive it: `²` on an ASCII-only stream (PYTHONIOENCODING=ascii)
+        # must not raise UnicodeEncodeError.
         file = sys.stdout if file is None else file
-        try:
-            file.write(_encodable(self.format_help(), file))
-        except (AttributeError, OSError):  # as argparse itself: no stream, or one that is closed
-            pass
+        target = file or sys.stderr  # the stream `_print_message` writes to; None if there is none
+        self._print_message(_encodable(self.format_help(), target), file)
 
 
 def main(argv: list[str] | None = None) -> int:

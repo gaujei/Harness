@@ -544,7 +544,11 @@ def test_each_stop_signal_ends_the_script_with_its_own_code_and_leaves_no_temp_f
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(tmp_path)}
     proc = subprocess.Popen(["/bin/sh", str(source / "install.sh"), "--prefix", str(tmp_path / "env"),
                              "--python", str(slow), "--yes"], env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+                            stderr=subprocess.PIPE, text=True, start_new_session=True,
+                            # a test run started with `&` (INT) or `nohup` (HUP) inherits an ignored signal,
+                            # which a shell can not trap; give the script the default disposition a terminal would
+                            preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL)
+                                                for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])
     for _ in range(100):
         if (tmp_path / "slow-python").exists() and list(tmp_path.glob("harness2-install.*/src")):
             break
