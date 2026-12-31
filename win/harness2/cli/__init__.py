@@ -57,7 +57,7 @@ def _cmd_status() -> int:
 
     print("== environment ==")
     for key, value in check_development_environment().items():
-        print(f"  {key}: {value}")
+        print(f"  {key}: {mask_home(value)}")
     status = get_status()
     print("== models ==")
     lms_ok = lms_installed()

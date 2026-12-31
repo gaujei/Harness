@@ -83,6 +83,27 @@ def test_mask_home_hides_account_folder(monkeypatch, tmp_path):
     assert mask_home("") == ""
 
 
+def test_status_environment_output_is_masked(monkeypatch, tmp_path, capsys):
+    from pathlib import Path
+
+    from harness2 import cli
+    from harness2 import platform as hp
+    from harness2.platform import model_manager as mm
+
+    home = tmp_path / "Ann"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        hp, "check_development_environment", lambda: {"python_path": str(home / "py.exe")}
+    )
+    monkeypatch.setattr(mm, "get_status", lambda: type("S", (), {"has_models": False, "lmstudio_models": [], "ollama_models": []})())
+    monkeypatch.setattr(mm, "lms_installed", lambda: False)
+    monkeypatch.setattr(mm, "ollama_installed", lambda: False)
+    cli.main(["status"])
+    out = capsys.readouterr().out
+    assert "%USERPROFILE%" in out
+    assert "Ann" not in out
+
+
 def test_check_env_output_is_masked(monkeypatch, tmp_path, capsys):
     from pathlib import Path
 
