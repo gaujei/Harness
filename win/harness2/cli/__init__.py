@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import sys
+from pathlib import Path
 
 __all__ = ["main"]
 
@@ -98,11 +99,32 @@ def _cmd_unload() -> int:
     return 0 if ok else 1
 
 
+def mask_home(text: str) -> str:
+    """Replace the user's home folder prefix with `%USERPROFILE%` so shared output hides the account name."""
+    raw = str(Path.home()).rstrip("\\/")
+    try:
+        resolved = str(Path(raw).resolve()).rstrip("\\/")
+    except OSError:
+        resolved = raw
+    # Normalise slashes and case, and try both the literal and the resolved (junction-free) home.
+    norm = text.replace("/", "\\")
+    for home in dict.fromkeys((raw, resolved)):
+        # Skip a bare drive root (e.g. "C:") or empty home: masking it would hide unrelated paths.
+        if len(home) <= 2:
+            continue
+        lhome, low = home.replace("/", "\\").lower(), norm.lower()
+        if low == lhome:
+            return "%USERPROFILE%"
+        if low.startswith(lhome) and norm[len(home)] == "\\":
+            return "%USERPROFILE%" + norm[len(home):]
+    return text
+
+
 def _cmd_check_env() -> int:
     from ..platform import check_development_environment
 
     for key, value in check_development_environment().items():
-        print(f"{key}: {value}")
+        print(f"{key}: {mask_home(value)}")
     return 0
 
 

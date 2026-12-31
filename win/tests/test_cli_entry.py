@@ -61,3 +61,40 @@ def test_version_output_is_one_semver_line(capsys: pytest.CaptureFixture[str]) -
     assert main(["--version"]) == 0
     out = capsys.readouterr().out
     assert re.fullmatch(r"harness2-windows \d+\.\d+\.\d+\n", out)
+
+
+def test_mask_home_hides_account_folder(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from harness2.cli import mask_home
+
+    home = tmp_path / "Ann"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    masked = mask_home(str(home / "AppData" / "python.exe"))
+    assert masked.startswith("%USERPROFILE%")
+    assert "Ann" not in masked
+    # A sibling folder whose name starts with the same letters must not be masked.
+    sibling = str(tmp_path / "Anna" / "x.exe")
+    assert mask_home(sibling) == sibling
+    assert mask_home(str(home).upper()) == "%USERPROFILE%"
+    # Forward-slash spelling of the same home folder is masked too.
+    assert mask_home(str(home).replace("\\", "/") + "/bin/pwsh.exe") == "%USERPROFILE%\\bin\\pwsh.exe"
+    assert mask_home("not-a-home-path") == "not-a-home-path"
+    assert mask_home("") == ""
+
+
+def test_check_env_output_is_masked(monkeypatch, tmp_path, capsys):
+    from pathlib import Path
+
+    from harness2 import cli
+    from harness2 import platform as hp
+
+    home = tmp_path / "Ann"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        hp, "check_development_environment", lambda: {"python_path": str(home / "py.exe")}
+    )
+    assert cli.main(["check-env"]) == 0
+    out = capsys.readouterr().out
+    assert "%USERPROFILE%" in out
+    assert "Ann" not in out
