@@ -534,12 +534,11 @@ class TestClaudeCli:
     def test_claude_cli_timeout_kills_child(self, fake_cli, monkeypatch):
         monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
         monkeypatch.setenv("FAKE_CLAUDE_CHILD", "1")
-        # The timeout clock starts when the launcher is spawned, and the fake must still start
-        # Python and write its record (the child's pid) before it is killed. A full-suite run once
-        # failed with no record file; the likely cause is a start-up slower than the old 1 s limit
-        # (not measured), so the limit is wider. A limit is still only a margin, not a guarantee.
-        with pytest.raises(ProposerError, match="timeout after 5s"):
-            Proposer(_cli_spec(), attempts=1).call("mission", None, "label", timeout=5)
+        # The timeout clock starts when the launcher is spawned; the fake must start Python and
+        # write its record before it is killed. The limit went 1 s -> 15 s (a loaded full run failed at 1 s;
+        # widened to match the detached-child helper, cause not measured); a margin, not a guarantee.
+        with pytest.raises(ProposerError, match="timeout after 15s"):
+            Proposer(_cli_spec(), attempts=1).call("mission", None, "label", timeout=15)
 
         pid = fake_cli()["child_pid"]
         deadline = time.monotonic() + 3
@@ -638,8 +637,11 @@ def _assert_claude_detached_child_killed(fake_cli, tmp_path, monkeypatch, timeou
     try:
         if timeout:
             monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
+            # The timeout clock starts when the launcher is spawned; the fake must start Python and
+            # write its record and the child's heartbeat marker before it is killed. The limit went
+            # 2 s -> 5 s -> 15 s after a loaded run failed (cause not measured); a margin, not a guarantee.
             with pytest.raises(subprocess.TimeoutExpired):
-                proposer._claude_cli(tmp_path, "mission", "", 15)  # 15 s: margin widened after one loaded run failed; cause not measured
+                proposer._claude_cli(tmp_path, "mission", "", 15)
         else:
             assert proposer._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.02, "")
         pid = fake_cli()["child_pid"]
