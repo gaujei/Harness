@@ -1,6 +1,6 @@
 # 變更紀錄
 
-本檔記錄 Harness²（macOS 本機版）各版本的重要變更，格式參考 Keep a Changelog。版本由新到舊排列，日期為該版 tag 的日期。本檔只記錄 macOS 版（`macOS/`）的變更，不含 Windows 版（`win/`）。
+本檔記錄 Harness²（macOS 本機版）各版本的重要變更，格式參考 Keep a Changelog。版本由新到舊排列，日期為該版 tag 的日期。本檔前段記錄 macOS 版（`macOS/`）的變更；Windows 版（`win/`）的摘要見檔末「Windows 版」段落，完整細項見 `win/CHANGELOG.md`。
 
 ## 未發布（develop）— 2026-12-24 至 2027-01-01
 
@@ -160,3 +160,28 @@
 - 修正 LM Studio 常駐程式連線上限測試的競爭問題。
 - 指標匯出測試：寫入中途同步失敗不留殘檔、無法解析的輸入、單模式掃描的端到端檢查、保留份數上限。
 - 測試改用自己的家目錄並清掉執行時建立的暫存資料夾；補上外部項目缺席時的檢查。
+
+## Windows 版（harness2-windows）
+
+完整細項見 `win/CHANGELOG.md`。
+
+### 0.1.1（2026-12-31 起發布）
+
+- GitHub Release `win-v0.1.1`；PyPI `harness2-windows` 0.1.1 已上傳。
+- 打包排除 `harness2.benchmarks`（未核對第三方授權，核心程式不使用）。
+- `harness2 --version` 輸出 `harness2-windows 0.1.1`；`--help` 列出 `--version`。
+- `check-env` 與 `status` 的路徑輸出會把使用者家目錄遮蔽為 `%USERPROFILE%`。
+
+### 0.1.0
+
+- 首次發布（GitHub Release `win-v0.1.0`）。
+- 新增 `--version`、`--help`、`demo`、`check-env`；錯誤訊息第一段為固定代碼（`invalid_command`、`invalid_argument`、`unknown_model_alias`）。
+- 選用 AppContainer 沙箱，預設關閉（`HARNESS2_SANDBOX=appcontainer` 才啟用）。
+
+### 已知限制（Windows）
+
+- `bridge` 為 stub。
+- 步數上限與「不可寫出工作目錄」的 Windows 實機驗收尚未完成（缺可用的工具模型）。
+- 沙箱內的 Python 子程序無法啟動（標準函式庫找不到），目前只能執行非 Python 程式。
+- pip 安裝後 `harness2` 可能不在 PATH 上，請用 `py -3.12 -m harness2`。
+- LM Studio 為選用、不隨產品散布；條款見 `win/docs/授權清單.md`，對外商業發布前需法律人員確認。
