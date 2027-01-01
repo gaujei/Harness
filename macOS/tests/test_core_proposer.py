@@ -534,8 +534,12 @@ class TestClaudeCli:
     def test_claude_cli_timeout_kills_child(self, fake_cli, monkeypatch):
         monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
         monkeypatch.setenv("FAKE_CLAUDE_CHILD", "1")
-        with pytest.raises(ProposerError, match="timeout after 1s"):
-            Proposer(_cli_spec(), attempts=1).call("mission", None, "label", timeout=1)
+        # The timeout clock starts when the launcher is spawned, and the fake must still start
+        # Python and write its record (the child's pid) before it is killed. A full-suite run once
+        # failed with no record file; the likely cause is a start-up slower than the old 1 s limit
+        # (not measured), so the limit is wider. A limit is still only a margin, not a guarantee.
+        with pytest.raises(ProposerError, match="timeout after 5s"):
+            Proposer(_cli_spec(), attempts=1).call("mission", None, "label", timeout=5)
 
         pid = fake_cli()["child_pid"]
         deadline = time.monotonic() + 3
@@ -635,7 +639,7 @@ def _assert_claude_detached_child_killed(fake_cli, tmp_path, monkeypatch, timeou
         if timeout:
             monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
             with pytest.raises(subprocess.TimeoutExpired):
-                proposer._claude_cli(tmp_path, "mission", "", 2)
+                proposer._claude_cli(tmp_path, "mission", "", 5)  # 5 s: see the timeout test above
         else:
             assert proposer._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.02, "")
         pid = fake_cli()["child_pid"]
