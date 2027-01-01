@@ -15,7 +15,7 @@
 
 ## Formula 草稿要補的東西
 
-- 擁有者提供散布位置（私有網址或私有 tap），填入 `url` 與 `sha256`；草稿的佔位 `url` 檔名是 `harness2-0.1.3.tar.gz`，現行候選檔是 `harness2-0.1.3-min-wheelhouse-lic6.tar.gz`，填的時候要一致。
+- 擁有者提供散布位置（私有網址或私有 tap），填入 `url` 與 `sha256`；草稿的佔位 `url` 檔名是 `harness2-0.1.3.tar.gz`，現行候選檔是 `harness2-0.1.3-min-wheelhouse-lic12.tar.gz`（暫存、未散布，見產物清單 3ae），填的時候要一致。
 - `wheelhouse/` 要含 `setuptools`、`wheel`、`packaging` 三個 wheel（缺 `packaging` 離線建置會失敗，已實測）。
 - `bridge` 在 macOS 版只是樁：`harness2-bridge --help` 能執行，`test do` 只測 `harness2 --help`，兩者不衝突；剩下的是要不要把一個樁連結到 `bin`。
 - 一次實際的 `brew install`（屬安裝，須擁有者同意）。

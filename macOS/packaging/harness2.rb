@@ -35,5 +35,6 @@ class Harness2 < Formula
 
   test do
     system bin/"harness2", "--help"
+    assert_match "harness2-mac", shell_output("#{bin}/harness2 --version")
   end
 end
