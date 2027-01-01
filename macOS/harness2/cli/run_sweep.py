@@ -107,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         return C.usage_error("--k must be positive")
     if args.workers < 1:
         return C.usage_error("--workers must be positive")
+    if args.max_tasks is not None and args.max_tasks < 1:
+        return C.usage_error("--max-tasks must be positive")
 
     only_domains = _csv(args.only_domains)
 
@@ -148,6 +150,16 @@ def main(argv: list[str] | None = None) -> int:
         adapter = C.build_adapter(args.bench, root, args.dataset)
         if args.split_file is not None:
             adapter = C.with_split(adapter, args.bench, args.split_file)
+        try:
+            task_stream(
+                adapter,
+                split=args.split,
+                seed=args.seed,
+                only_domains=only_domains,
+                max_tasks=args.max_tasks,
+            )
+        except ValueError as exc:
+            return C.usage_error(exc)
         prop = C.build_proposer(args.bench, adapter, root)
     except OSError as exc:
         print(str(exc), file=sys.stderr)

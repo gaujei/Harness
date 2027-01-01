@@ -55,3 +55,30 @@ def test_the_forwarded_entry_point_passes_the_line_through(capsys):
     assert cli.main(["run", "--bench", "demo", "--k", "0"]) == 2
     err = capsys.readouterr().err
     assert err.splitlines() == ["usage_error: --k must be positive"]
+
+
+@pytest.mark.parametrize(
+    "extra_args,output_name,needle",
+    [
+        (["--max-tasks", "0"], "max-tasks", "--max-tasks must be positive"),
+        (["--only-domains", "nosuch"], "only-domains", "unknown domain"),
+    ],
+)
+def test_run_sweep_real_run_argument_errors(extra_args, output_name, needle, tmp_path, capsys):
+    argv = ["--bench", "demo", "--k", "1", *extra_args, "--output", str(tmp_path / output_name)]
+    assert run_sweep.main(argv) == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    lines = out.err.splitlines()
+    assert len(lines) == 1, out.err
+    assert lines[0].startswith("usage_error: ")
+    assert needle in lines[0]
+    assert "Traceback" not in out.err
+    assert not (tmp_path / output_name / "sweep.json").exists()
+
+
+def test_run_sweep_dry_run_max_tasks_zero_is_a_usage_error(tmp_path, capsys):
+    argv = ["--bench", "demo", "--k", "1", "--dry-run", "--max-tasks", "0",
+            "--output", str(tmp_path / "o")]
+    assert run_sweep.main(argv) == 2
+    assert capsys.readouterr().err.startswith("usage_error: --max-tasks must be positive")

@@ -13,6 +13,7 @@ def test_sweep_report_and_coverage(tmp_path, monkeypatch, capsys, failed):
     adapter = SimpleNamespace(spec=SimpleNamespace(runs_root=tmp_path))
     monkeypatch.setattr(cli.C, "build_adapter", lambda *a, **kw: adapter)
     monkeypatch.setattr(cli.C, "build_proposer", lambda *a, **kw: object())
+    monkeypatch.setattr(cli, "task_stream", lambda *a, **kw: {"d": ["1"]})  # preflight
     result = {
         "domains": [{"domain": "d", "done": 0 if failed else 2,
                      "failed": int(failed)}],
