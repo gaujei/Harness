@@ -15,6 +15,31 @@ from harness2.mesh import lmstudio_daemon as d
 from harness2.mesh import lmstudio_queue as q
 
 
+def wait_until(cond, limit=10.0, step=0.01):
+    end = time.monotonic() + limit
+    while not cond():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(step)
+    return True
+
+
+def watch_submits(queue):
+    """Record requests that enter and leave queue.submit."""
+    entered, left = [], []
+    real = queue.submit
+
+    def submit(model, request, *args, **kwargs):
+        entered.append(request)
+        try:
+            return real(model, request, *args, **kwargs)
+        finally:
+            left.append(request)
+
+    queue.submit = submit
+    return entered, left
+
+
 def entry(name, status="idle", queued=0):
     return {"identifier": name, "status": status, "queued": queued}
 
@@ -35,7 +60,7 @@ class Server:
             self.max_active = max(self.max_active, self.active)
         try:
             if self.hold:
-                self.hold.wait(5)
+                self.hold.wait(30)
             if isinstance(self.reply, Exception):
                 raise self.reply
             return self.reply
@@ -113,17 +138,19 @@ def test_socket_is_private(boot):
 def test_two_windows_at_once_never_overlap(boot):
     hold = threading.Event()
     server = Server(entry("m"), hold=hold)
-    _, _, path = boot(server)
+    _, queue, path = boot(server)
+    entered, _ = watch_submits(queue)
     out = []
     ts = [
         threading.Thread(
-            target=lambda i=i: out.append(d.submit_via(path, "m", {"i": i}, wait_seconds=10))
+            target=lambda i=i: out.append(d.submit_via(path, "m", {"i": i}, wait_seconds=40))
         )
         for i in range(2)
     ]
     for t in ts:
         t.start()
-    time.sleep(0.3)
+    assert wait_until(lambda: len(entered) == 2 and len(server.sent) >= 1)
+    time.sleep(0.1)  # grace: "blocked inside submit" is not observable
     assert len(server.sent) == 1  # the second waits
     hold.set()
     for t in ts:
@@ -181,19 +208,19 @@ def test_silent_client_is_dropped(boot):
 def test_caller_that_leaves_while_queued_is_not_sent(boot):
     hold = threading.Event()
     server = Server(entry("m"), hold=hold)
-    _, _, path = boot(server)
-    first = threading.Thread(target=lambda: d.submit_via(path, "m", {"a": 1}, wait_seconds=10))
+    _, queue, path = boot(server)
+    entered, left = watch_submits(queue)
+    first = threading.Thread(target=lambda: d.submit_via(path, "m", {"a": 1}, wait_seconds=40))
     first.start()
-    time.sleep(0.2)
+    assert wait_until(lambda: len(server.sent) == 1)
     c = socket.socket(socket.AF_UNIX)
     c.connect(str(path))
-    c.sendall(b'{"model": "m", "request": {"b": 2}, "wait_seconds": 10}\n')
-    time.sleep(0.2)
+    c.sendall(b'{"model": "m", "request": {"b": 2}, "wait_seconds": 40}\n')
+    assert wait_until(lambda: {"b": 2} in entered)
     c.close()  # leaves while queued behind the first
-    time.sleep(0.2)
     hold.set()
     first.join(10)
-    time.sleep(0.3)
+    assert wait_until(lambda: {"b": 2} in left)  # daemon has decided about the second
     assert server.sent == [{"a": 1}]
 
 
@@ -207,21 +234,21 @@ def test_caller_that_sends_extra_bytes_is_refused(boot):
 def test_leaving_caller_with_a_second_line_still_not_sent(boot):
     hold = threading.Event()
     server = Server(entry("m"), hold=hold)
-    _, _, path = boot(server)
-    first = threading.Thread(target=lambda: d.submit_via(path, "m", {"a": 1}, wait_seconds=10))
+    _, queue, path = boot(server)
+    entered, left = watch_submits(queue)
+    first = threading.Thread(target=lambda: d.submit_via(path, "m", {"a": 1}, wait_seconds=40))
     first.start()
-    time.sleep(0.2)
+    assert wait_until(lambda: len(server.sent) == 1)
     c = socket.socket(socket.AF_UNIX)
     c.connect(str(path))
-    c.sendall(b'{"model": "m", "request": {"b": 2}, "wait_seconds": 10}\n')
-    time.sleep(0.2)
+    c.sendall(b'{"model": "m", "request": {"b": 2}, "wait_seconds": 40}\n')
+    assert wait_until(lambda: {"b": 2} in entered)
     c.sendall(b"late bytes\n")  # arrives after the request was read
-    time.sleep(0.1)
+    time.sleep(0.1)  # grace: the daemon seeing late bytes is not observable
     c.close()
-    time.sleep(0.2)
     hold.set()
     first.join(10)
-    time.sleep(0.3)
+    assert wait_until(lambda: {"b": 2} in left)  # daemon has decided about the second
     assert server.sent == [{"a": 1}]
 
 
@@ -234,10 +261,15 @@ def test_reply_to_a_caller_that_never_reads_times_out(boot, monkeypatch):
     c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     c.connect(str(path))
     c.sendall(b'{"model": "m", "request": 1, "wait_seconds": 5}\n')
-    time.sleep(1.5)  # never reads; the slot must come free
-    r = d.submit_via(path, "m", {"n": 2}, wait_seconds=5)
+    out = []
+
+    def slot_freed():  # c never reads; the slot must come free
+        out.append(d.submit_via(path, "m", {"n": 2}, wait_seconds=1))
+        return out[-1].state == q.SUCCEEDED
+
+    freed = wait_until(slot_freed, step=0.05)
     c.close()
-    assert r.state == q.SUCCEEDED
+    assert freed
 
 
 def test_connection_limit(boot):
@@ -246,7 +278,7 @@ def test_connection_limit(boot):
     _, _, path = boot(server, max_connections=1)
     t = threading.Thread(target=lambda: d.submit_via(path, "m", {}, wait_seconds=10))
     t.start()
-    time.sleep(0.3)
+    assert wait_until(lambda: len(server.sent) == 1)
     reply = raw(path, b'{"model": "m", "request": 1, "wait_seconds": 1}\n')
     assert (reply["state"], reply["reason"]) == (q.NOT_SENT, d.TOO_MANY)
     hold.set()
