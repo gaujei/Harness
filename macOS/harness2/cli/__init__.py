@@ -138,14 +138,18 @@ def _forwarded_usage_errors(module: ModuleType, command: str) -> Iterator[None]:
     """While active, `module` builds its parsers as `_Parser`s, named `harness2 <command>`.
 
     Only the `argparse` name inside `module` is swapped (and put back afterwards); the real
-    `argparse` module is not touched. An explicit `prog` given by the module is kept.
+    `argparse` module is not touched. A module's own `harness2.cli.<module>` prog is renamed too
+    (it is not a command one can type); any other explicit `prog` is kept.
     """
 
     class _ForwardedParser(_Parser):
         # `add_subparsers` makes its sub-parsers with `type(self)`, so they are this class too.
         def __init__(self, *args, **kwargs) -> None:
-            if not args and kwargs.get("prog") is None:  # `prog` is the first positional
-                kwargs["prog"] = f"harness2 {command}"
+            if not args:  # `prog` is the first positional
+                prog = kwargs.get("prog")
+                # Sub-parsers arrive as "harness2 <command> <name>" (a space, not a dot): no match.
+                if prog is None or (isinstance(prog, str) and prog.startswith("harness2.cli.")):
+                    kwargs["prog"] = f"harness2 {command}"
             super().__init__(*args, **kwargs)
 
     original = module.argparse

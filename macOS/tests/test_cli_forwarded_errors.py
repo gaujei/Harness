@@ -15,18 +15,18 @@ import harness2.cli as cli
 ROOT = Path(__file__).resolve().parents[1]
 ENV = {"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin"}
 
-# Command -> the `prog` its usage line shows; a module's own explicit `prog` is kept.
+# Command -> the `prog` its usage line shows; what the user typed.
 PROG = {
-    "run": "harness2.cli.run_sweep",
-    "judge": "harness2.cli.judge",
-    "report": "harness2.cli.report",
-    "backend-report": "harness2.cli.backend_report",
-    "metrics": "harness2.cli.metrics",
+    "run": "harness2 run",
+    "judge": "harness2 judge",
+    "report": "harness2 report",
+    "backend-report": "harness2 backend-report",
+    "metrics": "harness2 metrics",
     "setup": "harness2 setup",
     "check": "harness2 check",
     "demo": "harness2 demo",
     "bridge": "harness2 bridge",
-    "pack": "harness2.cli.pack",
+    "pack": "harness2 pack",
     "uninstall": "harness2 uninstall",
 }
 
@@ -76,10 +76,10 @@ def test_an_unknown_option_is_shown_escaped_on_one_line(command, before, capsys)
 
 
 @pytest.mark.parametrize("rest,prog", [
-    ([], "harness2.cli.pack"),
-    (["bogus"], "harness2.cli.pack"),
-    (["validate"], "harness2.cli.pack validate"),
-    (["validate", "--help=\x1b"], "harness2.cli.pack validate"),
+    ([], "harness2 pack"),
+    (["bogus"], "harness2 pack"),
+    (["validate"], "harness2 pack validate"),
+    (["validate", "--help=\x1b"], "harness2 pack validate"),
 ])
 def test_pack_nested_usage_errors(rest, prog, capsys):
     _error(["pack", *rest], prog, capsys)
@@ -122,3 +122,18 @@ def test_forwarded_help_on_an_ascii_stream_does_not_crash(tmp_path):
     assert r.returncode == 0 and b"Traceback" not in r.stderr
     r.stdout.decode("ascii")  # raises if anything outside ASCII was written
     assert r.stdout.startswith(b"usage: ")
+
+
+# Only forwarding renames the prog; the module's own `main` keeps it. `--help` exits inside
+# parse_args, so the command itself does not run.
+@pytest.mark.parametrize("command", ["backend-report", "judge", "metrics", "pack", "report", "run"])
+def test_the_module_run_directly_keeps_its_own_prog(command, capsys):
+    name = cli._FORWARDED[command]
+    with pytest.raises(SystemExit):
+        cli.main([command, "--help"])  # forward first: the rename must not outlive the call
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        importlib.import_module(f"harness2.cli.{name}").main(["--help"])
+    assert exc.value.code == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert (first + " ").startswith(f"usage: harness2.cli.{name} "), first
