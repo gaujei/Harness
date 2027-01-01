@@ -46,7 +46,12 @@ _SCORED_FIELDS = {f.name for f in fields(judge_core.Scored)}
 
 
 def _parse_ks(raw: str) -> list[int]:
-    ks = [int(s) for s in raw.split(",") if s.strip()]
+    try:
+        ks = [int(s) for s in raw.split(",") if s.strip()]
+    except ValueError:
+        raise ValueError(
+            f"--k takes a comma list of positive integers, got {raw!r}"
+        ) from None
     if not ks or any(k < 1 for k in ks):
         raise ValueError(f"--k takes a comma list of positive integers, got {raw!r}")
     if len(ks) != len(set(ks)):

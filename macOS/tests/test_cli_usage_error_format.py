@@ -14,7 +14,9 @@ CASES = [
     (judge, ["--bench", "demo", "--k", "0"], "--k must be positive"),
     (judge, ["--bench", "lab"], "upstream-only"),
     (report, ["--bench", "lab"], "upstream-only"),
+    (report, ["--bench", "demo", "--k", "abc"], "got 'abc'"),
     (metrics, ["--bench", "lab", "--metrics-dir", "x"], "upstream-only"),
+    (metrics, ["--bench", "demo", "--k", "0", "--metrics-dir", "x"], "--k must be positive"),
     (check, ["--bench", "demo", "--judge"], "--judge is only supported for jb"),
     (check, ["--bench", "demo", "--substrate", "cx"], "not supported"),
     (setup, ["lab"], "upstream-only"),
@@ -22,7 +24,7 @@ CASES = [
     (uninstall, [], "only --list is available"),
     (run_sweep, ["--bench", "demo", "--modes", "nope"], ""),
     (judge, ["--bench", "demo", "--modes", "nope"], ""),
-    (report, ["--bench", "demo", "--k", "0"], ""),
+    (report, ["--bench", "demo", "--k", "0"], "--k takes a comma list"),
     (run_sweep, ["--bench", "jb"], "--allow-real-run"),
     (check, ["--bench", "lab"], "--dataset"),
 ]

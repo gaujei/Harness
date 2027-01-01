@@ -249,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         modes = C.parse_modes(args.modes)
     except ValueError as exc:
         return C.usage_error(str(exc))
+    if args.k < 1:
+        return C.usage_error("--k must be positive")
 
     root = args.output.expanduser().resolve()
     ns_dir = judge_cli.namespace_dir(root, args.k, args.seed, args.bench)
