@@ -91,29 +91,22 @@ def main(argv: list[str] | None = None) -> int:
     refusal = C.not_supported(args.bench)
     json_preview = args.dry_run and args.bench in ("wb", "lab")
     if refusal and not json_preview:
-        print(refusal, file=sys.stderr)
-        return 2
+        return C.usage_error(refusal)
     if json_preview and (args.dataset is None or args.substrate != "oc"):
-        print("wb/lab preview requires --dataset and --substrate oc", file=sys.stderr)
-        return 2
+        return C.usage_error("wb/lab preview requires --dataset and --substrate oc")
     cell_error = C.cell_error(args.bench, args.substrate, args.subset)
     if cell_error:
-        print(cell_error, file=sys.stderr)
-        return 2
+        return C.usage_error(cell_error)
     try:
         modes = C.parse_modes(args.modes)
     except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 2
+        return C.usage_error(exc)
     if args.split != "all" and args.split_file is None:
-        print("--split train/test requires --split-file", file=sys.stderr)
-        return 2
+        return C.usage_error("--split train/test requires --split-file")
     if args.k < 1:
-        print("--k must be positive", file=sys.stderr)
-        return 2
+        return C.usage_error("--k must be positive")
     if args.workers < 1:
-        print("--workers must be positive", file=sys.stderr)
-        return 2
+        return C.usage_error("--workers must be positive")
 
     only_domains = _csv(args.only_domains)
 
@@ -145,13 +138,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.bench == "jb" and not args.allow_real_run:
-        print(
+        return C.usage_error(
             "--bench jb starts real solver runs on the local model; check the machine "
             "(network blocked, consent given), then add --allow-real-run. "
-            "--dry-run shows the plan without running anything.",
-            file=sys.stderr,
+            "--dry-run shows the plan without running anything."
         )
-        return 2
     root = args.output.expanduser().resolve()
     try:
         adapter = C.build_adapter(args.bench, root, args.dataset)

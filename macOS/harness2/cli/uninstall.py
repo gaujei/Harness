@@ -29,6 +29,7 @@ import tempfile
 from pathlib import Path
 
 from ..platform import deps
+from . import _common as C
 
 # Folder-name prefixes this package creates in the system temporary folder.
 TEMP_PREFIXES = (
@@ -124,8 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list", action="store_true", help="list the places and their sizes (required)")
     args = p.parse_args(argv)
     if not args.list:
-        print("only --list is available: this command never deletes anything", file=sys.stderr)
-        return 2
+        return C.usage_error("only --list is available: this command never deletes anything")
     budget, seen = [_MAX_ENTRIES], set()
     for what, path in places():
         if not path.exists():

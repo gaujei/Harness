@@ -1,0 +1,57 @@
+"""Argument errors the modules print themselves: one `usage_error: ...` line, exit 2."""
+
+from __future__ import annotations
+
+import pytest
+
+from harness2.cli import _common as C
+from harness2.cli import check, judge, metrics, report, run_sweep, setup, uninstall
+
+CASES = [
+    (run_sweep, ["--bench", "demo", "--k", "0"], "--k must be positive"),
+    (run_sweep, ["--bench", "demo", "--workers", "0"], "--workers must be positive"),
+    (run_sweep, ["--bench", "demo", "--split", "train"], "requires --split-file"),
+    (judge, ["--bench", "demo", "--k", "0"], "--k must be positive"),
+    (judge, ["--bench", "lab"], "upstream-only"),
+    (report, ["--bench", "lab"], "upstream-only"),
+    (metrics, ["--bench", "lab", "--metrics-dir", "x"], "upstream-only"),
+    (check, ["--bench", "demo", "--judge"], "--judge is only supported for jb"),
+    (check, ["--bench", "demo", "--substrate", "cx"], "not supported"),
+    (setup, ["lab"], "upstream-only"),
+    (setup, ["demo", "--judge"], "--judge is only supported for jb"),
+    (uninstall, [], "only --list is available"),
+    (run_sweep, ["--bench", "demo", "--modes", "nope"], ""),
+    (judge, ["--bench", "demo", "--modes", "nope"], ""),
+    (report, ["--bench", "demo", "--k", "0"], ""),
+    (run_sweep, ["--bench", "jb"], "--allow-real-run"),
+    (check, ["--bench", "lab"], "--dataset"),
+]
+
+
+@pytest.mark.parametrize("module,argv,needle", CASES)
+def test_argument_errors_use_the_usage_error_line(module, argv, needle, capsys):
+    assert module.main(argv) == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    lines = out.err.splitlines()
+    assert len(lines) == 1, out.err
+    assert lines[0].startswith("usage_error: ") and needle in lines[0]
+
+
+def test_usage_error_folds_lines_and_escapes_control_characters(capsys):
+    assert C.usage_error("a\nb\x1b[31m\u2028c") == 2
+    err = capsys.readouterr().err
+    assert err == "usage_error: a b\\x1b[31m c\n"  # U+2028 is a line break: folded first
+
+
+def test_usage_error_keeps_printable_text(capsys):
+    C.usage_error("--k 必須為正數 \\x1b")
+    assert capsys.readouterr().err == "usage_error: --k 必須為正數 \\x1b\n"
+
+
+def test_the_forwarded_entry_point_passes_the_line_through(capsys):
+    import harness2.cli as cli
+
+    assert cli.main(["run", "--bench", "demo", "--k", "0"]) == 2
+    err = capsys.readouterr().err
+    assert err.splitlines() == ["usage_error: --k must be positive"]

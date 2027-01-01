@@ -92,22 +92,18 @@ def main(argv: list[str] | None = None) -> int:
 
     refusal = C.not_supported(args.bench)
     if refusal:
-        print(refusal, file=sys.stderr)
-        return 2
+        return C.usage_error(refusal)
     cell_error = C.cell_error(args.bench, args.substrate, args.subset)
     if cell_error:
-        print(cell_error, file=sys.stderr)
-        return 2
+        return C.usage_error(cell_error)
     try:
         modes = C.parse_modes(args.modes)
     except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 2
+        return C.usage_error(exc)
     try:
         ks = _parse_ks(args.k)
     except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
+        return C.usage_error(str(exc))
 
     root = args.output.expanduser().resolve()
     summaries: list[report_core.Summary] = []

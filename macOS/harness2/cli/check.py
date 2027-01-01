@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from ..platform import deps
+from . import _common as C
 
 SUPPORTED_BENCH = "demo"
 
@@ -51,21 +52,17 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     if args.substrate == "cx":
-        print('--substrate cx is not supported by local checks.', file=sys.stderr)
-        return 2
+        return C.usage_error('--substrate cx is not supported by local checks.')
 
     if args.judge and args.bench == "demo":
-        print("--judge is only supported for jb.", file=sys.stderr)
-        return 2
+        return C.usage_error("--judge is only supported for jb.")
 
     if args.subset and args.bench not in ("wb", "lab"):
-        print(f"--subset office/web/code is not supported for {args.bench}", file=sys.stderr)
-        return 2
+        return C.usage_error(f"--subset office/web/code is not supported for {args.bench}")
 
     if args.bench in ("wb", "lab"):
         if args.dataset is None or args.judge:
-            print("wb/lab checks require --dataset and do not support --judge", file=sys.stderr)
-            return 2
+            return C.usage_error("wb/lab checks require --dataset and do not support --judge")
         from ..platform.task_json_checks import inspect_task_json
 
         dataset = args.dataset / args.subset if args.subset else args.dataset
@@ -79,12 +76,10 @@ def main(argv: list[str] | None = None) -> int:
             return deps.exit_code(checks)
         return deps.print_report(checks)
     if args.bench not in ("demo", "jb"):
-        print(
+        return C.usage_error(
             f"--bench {args.bench} is upstream-only on macOS (needs the upstream dataset/ tree); "
-            f"use --bench {SUPPORTED_BENCH}.",
-            file=sys.stderr,
+            f"use --bench {SUPPORTED_BENCH}."
         )
-        return 2
     checks = deps.local_checks(model=args.model)
     if args.bench == "jb":
         from ..platform.jobbench_checks import jobbench_checks

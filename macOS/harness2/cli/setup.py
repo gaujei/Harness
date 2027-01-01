@@ -24,7 +24,6 @@ macOS adaptation notes (CLI-C):
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
 from ..platform import deps
@@ -58,19 +57,15 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--subset only applies to wb")
 
     if args.benchmark not in ("demo", "jb"):
-        print(
+        return C.usage_error(
             f"{args.benchmark} setup is upstream-only on macOS (needs the upstream dataset/ "
-            f"tree and tool pins); use --bench {SUPPORTED_BENCH}.",
-            file=sys.stderr,
+            f"tree and tool pins); use --bench {SUPPORTED_BENCH}."
         )
-        return 2
     cell_error = C.cell_error(args.benchmark, args.substrate, args.subset)
     if cell_error:
-        print(cell_error, file=sys.stderr)
-        return 2
+        return C.usage_error(cell_error)
     if args.judge and args.benchmark == "demo":
-        print("--judge is only supported for jb.", file=sys.stderr)
-        return 2
+        return C.usage_error("--judge is only supported for jb.")
     checks = deps.local_checks(model=args.model)
     if args.benchmark == "jb":
         from ..platform.jobbench_checks import jobbench_checks

@@ -26,6 +26,7 @@ macOS adaptation notes:
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 BENCHES = ("demo", "jb", "wb", "lab")  # demo and jb are supported on macOS (BENCH-B)
@@ -42,6 +43,16 @@ MODES_HELP = (
 
 class HelpFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter):
     """Defaults in the help text, module docstring kept verbatim as the description."""
+
+
+def usage_error(message) -> int:
+    text = " ".join(str(message).splitlines())
+    text = "".join(
+        ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii")
+        for ch in text
+    )
+    print("usage_error: " + text, file=sys.stderr)
+    return 2
 
 
 def make_adapter(
