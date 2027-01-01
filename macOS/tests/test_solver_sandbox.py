@@ -151,13 +151,17 @@ def outsider():
     Not a system binary: macOS already hides the environment of those.
     """
     proc = subprocess.Popen(
-        [sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+        [sys.executable, "-I", "-c", "import time; print('ready', flush=True); time.sleep(60)"],
         env={"SECRET": "HARNESS2-PROBE"},
+        stdout=subprocess.PIPE,
     )
-    time.sleep(0.2)
-    yield proc
-    proc.kill()
-    proc.wait()
+    try:
+        assert proc.stdout.readline() == b"ready\n"  # it has really started
+        yield proc
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
 
 
 def _solver(command, work):

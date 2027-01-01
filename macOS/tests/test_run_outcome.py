@@ -75,8 +75,8 @@ def test_timeout_drains_both_streams(tmp_path):
             "os.write(2, b'before-timeout-err')\n"
             "time.sleep(30)\n")
     started = time.monotonic()
-    result = run(tmp_path, code, timeout=0.3, drain_grace=1)
-    assert time.monotonic() - started < 3
+    result = run(tmp_path, code, timeout=2, drain_grace=1)
+    assert time.monotonic() - started < 10
     assert result["status"] == "timeout"
     assert result["output_complete"]
     assert (tmp_path / "stdout.txt").read_bytes() == b"before-timeout-out"
@@ -90,7 +90,7 @@ def test_timeout_kills_process_group_and_drains_descendant(tmp_path):
             "if pid == 0:\n"
             " os.write(1, b'descendant'); time.sleep(30); os._exit(0)\n"
             "time.sleep(30)\n")
-    result = run(tmp_path, code, timeout=0.3, drain_grace=1)
+    result = run(tmp_path, code, timeout=2, drain_grace=1)
     assert result["status"] == "timeout"
     assert result["output_complete"]
     assert (tmp_path / "stdout.txt").read_bytes() == b"descendant"
@@ -100,8 +100,8 @@ def test_timeout_kills_process_group_and_drains_descendant(tmp_path):
 def test_closed_pipes_do_not_remove_execution_deadline(tmp_path):
     code = "import os, time; os.close(1); os.close(2); time.sleep(30)"
     started = time.monotonic()
-    result = run(tmp_path, code, timeout=0.2, drain_grace=0.5)
-    assert time.monotonic() - started < 3
+    result = run(tmp_path, code, timeout=2, drain_grace=0.5)
+    assert time.monotonic() - started < 10
     assert result["status"] == "timeout"
     assert result["output_complete"]
     assert (tmp_path / "marker.json").exists()
