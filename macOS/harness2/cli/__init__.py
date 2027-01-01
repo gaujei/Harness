@@ -25,9 +25,11 @@ macOS adaptation notes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import sys
-from typing import NoReturn
+from types import ModuleType, SimpleNamespace
+from typing import Iterator, NoReturn
 
 from .. import __version__
 
@@ -113,7 +115,7 @@ def _visible(text: str) -> str:
 
 
 class _Parser(argparse.ArgumentParser):
-    """Top-level parser: usage errors carry the `usage_error:` code packaging/install.sh uses."""
+    """Parser whose usage errors carry the `usage_error:` code packaging/install.sh uses."""
 
     def error(self, message: str) -> NoReturn:
         # The usage line, then exactly one `usage_error: <sentence>` line on stderr; exit 2.
@@ -129,6 +131,30 @@ class _Parser(argparse.ArgumentParser):
         file = sys.stdout if file is None else file
         target = file or sys.stderr  # the stream `_print_message` writes to; None if there is none
         self._print_message(_encodable(self.format_help(), target), file)
+
+
+@contextlib.contextmanager
+def _forwarded_usage_errors(module: ModuleType, command: str) -> Iterator[None]:
+    """While active, `module` builds its parsers as `_Parser`s, named `harness2 <command>`.
+
+    Only the `argparse` name inside `module` is swapped (and put back afterwards); the real
+    `argparse` module is not touched. An explicit `prog` given by the module is kept.
+    """
+
+    class _ForwardedParser(_Parser):
+        # `add_subparsers` makes its sub-parsers with `type(self)`, so they are this class too.
+        def __init__(self, *args, **kwargs) -> None:
+            if not args and kwargs.get("prog") is None:  # `prog` is the first positional
+                kwargs["prog"] = f"harness2 {command}"
+            super().__init__(*args, **kwargs)
+
+    original = module.argparse
+    public = {name: value for name, value in vars(original).items() if not name.startswith("_")}
+    module.argparse = SimpleNamespace(**{**public, "ArgumentParser": _ForwardedParser})
+    try:
+        yield
+    finally:
+        module.argparse = argparse  # the real module, not `original`: a concurrent call may hold a stand-in
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,7 +185,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if command in _FORWARDED:
         module = importlib.import_module(f".{_FORWARDED[command]}", __name__)
-        return int(module.main(rest) or 0)
+        with _forwarded_usage_errors(module, command):
+            return int(module.main(rest) or 0)
 
     if command in _REFUSED:
         print(_REFUSED[command], file=sys.stderr)
