@@ -127,7 +127,7 @@ def test_without_judged_rows_nothing_is_written(tmp_path, capsys):
          "--metrics-dir", str(tmp_path / "metrics")]
     )
     assert rc == 1
-    assert "run harness2.cli.judge first" in capsys.readouterr().err
+    assert "run `harness2 judge` first" in capsys.readouterr().err
     assert not (tmp_path / "metrics").exists()
 
 

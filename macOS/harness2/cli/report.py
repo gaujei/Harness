@@ -15,7 +15,7 @@
 """Render the score report for one cell from cached judged.json rows — read-only.
 
 macOS adaptation notes (CLI-B, simplified port per BENCH-B):
-    - Supported: `--bench demo` and `--bench jb`. Reads `runs/<ns>/judged.json` written by `harness2.cli.judge`
+    - Supported: `--bench demo` and `--bench jb`. Reads `runs/<ns>/judged.json` written by `harness2 judge`
       for each requested k, prints `core.report.render`, and writes the same text to
       `<output>/report.txt`.
     - Costs and fallback counts come from the sweep's `summary.json` files, read-only. The only
@@ -23,7 +23,7 @@ macOS adaptation notes (CLI-B, simplified port per BENCH-B):
     - `--bench wb|lab` are upstream-only and exit with status 2.
     - Exit status 1 when any requested k has no judged rows.
 
-    python3 -m harness2.cli.report --bench demo --k 1,2
+    harness2 report --bench demo --k 1,2
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not summaries:
         print(
-            f"no judged rows for k={','.join(map(str, ks))}; run harness2.cli.judge first",
+            f"no judged rows for k={','.join(map(str, ks))}; run `harness2 judge` first",
             file=sys.stderr,
         )
         return 1

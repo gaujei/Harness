@@ -67,6 +67,14 @@ def test_forwarded_help_still_works_and_argparse_is_put_back(command, capsys):
     assert module.argparse is argparse
 
 
+@pytest.mark.parametrize("command", sorted(PROG))
+def test_forwarded_help_names_only_the_harness2_command(command, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main([command, "--help"])
+    assert exc.value.code == 0
+    assert "harness2.cli." not in capsys.readouterr().out
+
+
 # argparse echoes unknown options as typed (no repr), so these exercise the escaping.
 @pytest.mark.parametrize("command,before", [("demo", []), ("uninstall", []),
                                             ("pack", ["validate", "d"])])

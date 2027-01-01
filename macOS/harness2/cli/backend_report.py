@@ -1,7 +1,7 @@
 """CLI: 讀取 JSON 後端資料, 呼叫 render_report 輸出 Markdown 到 stdout.
 
 使用方式:
-    python -m harness2.cli.backend_report <file.json>
+    harness2 backend-report <file.json>
 """
 
 import argparse

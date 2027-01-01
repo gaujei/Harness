@@ -14,7 +14,7 @@
 
 """Inspect a task pack without running anything.
 
-    python -m harness2.cli.pack validate DIR
+    harness2 pack validate DIR
 
 `validate` checks the manifest, the base/ directory, every task's inputs/ directory and judge
 script. It runs no model and no judge, and writes nothing.

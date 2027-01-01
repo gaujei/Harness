@@ -27,7 +27,7 @@ macOS adaptation notes (CLI-A, simplified port per BENCH-B):
     - Writes `<output>/sweep.json` and prints a one-line summary. Exit status 1 when any domain
       or task failed.
 
-    python3 -m harness2.cli.run_sweep --bench demo --k 2 --output runs/sweep
+    harness2 run --bench demo --k 2 --output runs/sweep
 """
 
 from __future__ import annotations

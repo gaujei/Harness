@@ -14,13 +14,13 @@
 
 """Write one metrics file for a finished, judged sweep — read-only on the sweep data.
 
-Reads `runs/<ns>/judged.json` (from `harness2.cli.judge`) and the sweep's `summary.json` files,
+Reads `runs/<ns>/judged.json` (from `harness2 judge`) and the sweep's `summary.json` files,
 and adds `harness2.<run-id>.metrics.json` to `--metrics-dir`. Nothing is run, no model is used,
 no service is started, and no existing file is changed or deleted. Only the newest 50 metrics
 files stay in the folder: older ones are moved to the Trash. There is no default directory: it
 must be a folder outside any git checkout, chosen by the person running this.
 
-    python3 -m harness2.cli.metrics --bench demo --k 1 --metrics-dir ~/some/metrics-folder
+    harness2 metrics --bench demo --k 1 --metrics-dir ~/some/metrics-folder
 """
 
 from __future__ import annotations
@@ -257,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     ns_dir = judge_cli.namespace_dir(root, args.k, args.seed, args.bench)
     judged = ns_dir / judge_cli.JUDGED
     if not judged.is_file():
-        print(f"no judged rows for k={args.k}; run harness2.cli.judge first", file=sys.stderr)
+        print(f"no judged rows for k={args.k}; run `harness2 judge` first", file=sys.stderr)
         return 1
     try:
         return _export(args, modes, root, ns_dir, judged)

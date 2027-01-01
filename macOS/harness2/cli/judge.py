@@ -24,7 +24,7 @@ macOS adaptation notes (CLI-B, simplified port per BENCH-B):
     - Exit status 1 when any judged row carries an error.
     - Exit status 3 when no sweep namespace exists under the output root.
 
-    python3 -m harness2.cli.judge --bench demo --k 2 --modes parallel,sequential
+    harness2 judge --bench demo --k 2 --modes parallel,sequential
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     root = args.output.expanduser().resolve()
     ns_dir = namespace_dir(root, args.k, args.seed, args.bench)
     if not ns_dir.is_dir():
-        print(f"no sweep found at {ns_dir}; run harness2.cli.run_sweep first", file=sys.stderr)
+        print(f"no sweep found at {ns_dir}; run `harness2 run` first", file=sys.stderr)
         return 3
 
     try:

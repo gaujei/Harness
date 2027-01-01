@@ -40,7 +40,12 @@ def test_judge_and_report_refuse_upstream_bench(capsys):
 def test_judge_without_sweep_fails(tmp_path, capsys):
     # 3 = no sweep namespace (distinct from 1 = judged row error), see docs/子行程介面.md
     assert judge_cli.main(["--bench", "demo", "--k", "2", "--output", str(tmp_path / "none")]) == 3
-    assert "run harness2.cli.run_sweep first" in capsys.readouterr().err
+    assert "run `harness2 run` first" in capsys.readouterr().err
+
+
+def test_report_without_judged_rows_points_to_judge(swept, capsys):
+    assert report_cli.main(["--bench", "demo", "--k", "2", "--output", str(swept)]) == 1
+    assert "run `harness2 judge` first" in capsys.readouterr().err
 
 
 def test_judge_selected_rows(swept):
