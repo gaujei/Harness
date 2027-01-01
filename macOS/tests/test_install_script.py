@@ -338,17 +338,23 @@ def test_a_symlink_inside_the_source_stops(source, home, tmp_path):
 @pytest.mark.parametrize("shell", [sh for sh in ("/bin/sh", "/bin/dash") if Path(sh).exists()])
 def test_a_terminate_signal_stops_the_script_and_cleans_up(source, home, tmp_path, shell):
     slow = tmp_path / "slow-python"
-    slow.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    marker = tmp_path / "started"
+    # `sleep` is forked first and the marker written after it: a signal that lands while the shell is
+    # still forking `sleep` lets the new child outlive the group signal and hold the pipe for 30 s.
+    slow.write_text(f'#!/bin/sh\nsleep 30 &\n: > "{marker}"\nwait\n', encoding="utf-8")
     slow.chmod(0o755)
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(home), "TMPDIR": str(tmp_path)}
     proc = subprocess.Popen([shell, str(source / "install.sh"), "--prefix", str(tmp_path / "env"),
                              "--python", str(slow), "--yes"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             start_new_session=True)  # like a terminal: signal the whole group
-    for _ in range(100):
-        if list(tmp_path.glob("harness2-install.*")):
-            break
-        time.sleep(0.1)
+    deadline = time.monotonic() + 60  # only a ceiling: the loop ends as soon as the marker appears
+    while time.monotonic() < deadline and not marker.exists():
+        time.sleep(0.05)
+    if not marker.exists():
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        pytest.fail("slow Python did not start")
     started = time.time()
     os.killpg(proc.pid, signal.SIGTERM)
     out, _ = proc.communicate(timeout=60)

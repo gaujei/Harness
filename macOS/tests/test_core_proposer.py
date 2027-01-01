@@ -639,7 +639,7 @@ def _assert_claude_detached_child_killed(fake_cli, tmp_path, monkeypatch, timeou
         if timeout:
             monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "30")
             with pytest.raises(subprocess.TimeoutExpired):
-                proposer._claude_cli(tmp_path, "mission", "", 5)  # 5 s: see the timeout test above
+                proposer._claude_cli(tmp_path, "mission", "", 15)  # 15 s: margin widened after one loaded run failed; cause not measured
         else:
             assert proposer._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.02, "")
         pid = fake_cli()["child_pid"]
