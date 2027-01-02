@@ -94,8 +94,11 @@ def test_json_preview_split_and_errors(tmp_path, capsys):
     args = ["--bench", "lab", "--dataset", str(dataset), "--dry-run"]
     assert main(args + ["--split-file", str(split), "--split", "train"]) == 0
     assert "lab: one" in capsys.readouterr().out
-    assert main(args + ["--only-domains", "missing"]) == 3
-    assert "unknown domain" in capsys.readouterr().err
+    assert main(args + ["--only-domains", "missing"]) == 2
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("usage_error: ")
+    assert "unknown domain" in lines[0]
     assert main(["--bench", "lab", "--dry-run"]) == 2
     assert "--dataset" in capsys.readouterr().err
     assert main(["--bench", "lab", "--dataset", str(tmp_path / "missing"), "--dry-run"]) == 3

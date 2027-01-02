@@ -124,13 +124,16 @@ def main(argv: list[str] | None = None) -> int:
                     preview = C.build_adapter(args.bench, Path(scratch), args.dataset)
                     if args.split_file is not None:
                         preview = C.with_split(preview, args.bench, args.split_file)
-                stream = task_stream(
-                    preview,
-                    split=args.split,
-                    seed=args.seed,
-                    only_domains=only_domains,
-                    max_tasks=args.max_tasks,
-                )
+                try:
+                    stream = task_stream(
+                        preview,
+                        split=args.split,
+                        seed=args.seed,
+                        only_domains=only_domains,
+                        max_tasks=args.max_tasks,
+                    )
+                except ValueError as exc:
+                    return C.usage_error(exc)
             except (OSError, ValueError) as exc:
                 print(str(exc), file=sys.stderr)
                 return 3

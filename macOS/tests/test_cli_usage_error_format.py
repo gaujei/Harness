@@ -84,3 +84,24 @@ def test_run_sweep_dry_run_max_tasks_zero_is_a_usage_error(tmp_path, capsys):
             "--output", str(tmp_path / "o")]
     assert run_sweep.main(argv) == 2
     assert capsys.readouterr().err.startswith("usage_error: --max-tasks must be positive")
+
+
+def test_run_sweep_dry_run_unknown_domain_is_a_usage_error(tmp_path, capsys):
+    argv = ["--bench", "demo", "--k", "1", "--dry-run", "--only-domains", "nosuch",
+            "--output", str(tmp_path / "o")]
+    assert run_sweep.main(argv) == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    lines = out.err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("usage_error: ")
+    assert "unknown domain" in lines[0]
+
+
+def test_run_sweep_dry_run_bad_split_file_stays_exit_3(tmp_path, capsys):
+    split = tmp_path / "split.json"
+    split.write_text('{"benchmark": "demo", "train": ["no-such-task"], "test": []}', encoding="utf-8")
+    argv = ["--bench", "demo", "--k", "1", "--dry-run", "--split-file", str(split),
+            "--split", "train", "--output", str(tmp_path / "o")]
+    assert run_sweep.main(argv) == 3  # data error, not an argument error: no usage_error prefix
+    assert not capsys.readouterr().err.startswith("usage_error: ")
