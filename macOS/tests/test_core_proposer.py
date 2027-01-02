@@ -645,6 +645,7 @@ def _assert_claude_detached_child_killed(fake_cli, tmp_path, monkeypatch, timeou
         else:
             assert proposer._claude_cli(tmp_path, "mission", "", 30) == ("ok", 0.02, "")
         pid = fake_cli()["child_pid"]
+        assert marker.is_file(), "detached child did not write its marker"
         size = marker.stat().st_size
         assert size > 0
         deadline = time.monotonic() + 2

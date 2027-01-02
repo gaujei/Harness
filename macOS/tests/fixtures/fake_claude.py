@@ -14,6 +14,9 @@ import sys
 import time
 from pathlib import Path
 
+# Keep above the detached-child tests' 15 s timeout and below their 30 s normal-exit limit.
+MARKER_WAIT_SECONDS = 20
+
 
 def _write_marker(path: str) -> None:
     with open(path, "wb", buffering=0) as marker:
@@ -41,7 +44,7 @@ def main() -> int:
     if path := os.environ.get("FAKE_CLAUDE_RECORD"):
         Path(path).write_text(json.dumps(record), encoding="utf-8")
     if marker:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + MARKER_WAIT_SECONDS
         while not Path(marker).is_file():
             if time.monotonic() >= deadline:
                 raise RuntimeError("detached child did not write its marker")
